@@ -4,6 +4,8 @@
 
 A fast, lightweight desktop SVG / SVGZ viewer, organizer, editor, and CLI raster exporter built with **Tauri 2.0**, **Rust**, **React 19**, **HeroUI v3**, and **Tailwind CSS v4**.
 
+![SVG Organize Preview](docs/preview.png)
+
 ---
 
 ## Features
@@ -144,6 +146,8 @@ svg-organize.exe --version
 
 ```text
 svg-organize/
+├── docs/
+│   └── preview.png             # README preview screenshot
 ├── public/
 │   └── favicon.svg             # App icon
 ├── scripts/

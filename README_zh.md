@@ -4,6 +4,8 @@
 
 基于 **Tauri 2.0**、**Rust**、**React 19**、**HeroUI v3** 与 **Tailwind CSS v4** 构建的轻量级高速桌面端 SVG / SVGZ 查看、整理、编辑与命令行栅格导出工具。
 
+![SVG Organize 界面预览](docs/preview.png)
+
 ---
 
 ## 核心特性
@@ -144,6 +146,8 @@ svg-organize.exe --version
 
 ```text
 svg-organize/
+├── docs/
+│   └── preview.png             # README 预览截图
 ├── public/
 │   └── favicon.svg             # 应用图标
 ├── scripts/
