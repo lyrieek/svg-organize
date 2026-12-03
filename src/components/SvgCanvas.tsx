@@ -1,0 +1,809 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+import { Lang, t } from "../i18n";
+import { appendBrushRoundToMask, buildBrushRoundPlan } from "../utils/brushMask";
+import { pathKey, TimelineColorMode, TimelineStep, to16LevelGray } from "../utils/timeline";
+
+export interface TimelineCanvasState {
+  active: boolean;
+  playablePaths: number[][];
+  steps: TimelineStep[];
+  currentStep: number;
+  colorMode: TimelineColorMode;
+  strokeAnim: boolean;
+  isPlaying: boolean;
+  stepMs: number;
+}
+
+interface SvgCanvasProps {
+  svgContent: string;
+  theme: "dark" | "light";
+  lang: Lang;
+  zoom: number;
+  pan: { x: number; y: number };
+  selectedPath: number[] | null;
+  timelineState?: TimelineCanvasState;
+  onChromaticRoundsChange?: (rounds: Map<string, number>) => void;
+  onZoomChange: (zoom: number) => void;
+  onPanChange: (pan: { x: number; y: number }) => void;
+  onSelectPath: (path: number[] | null) => void;
+  onMoveElement: (path: number[], transform: string) => void;
+}
+
+function getElementPathFromSvg(svgRoot: SVGSVGElement, target: Element): number[] | null {
+  if (target === svgRoot) return [];
+  const path: number[] = [];
+  let current: Element | null = target;
+  while (current && current !== svgRoot) {
+    const parent: Element | null = current.parentElement;
+    if (!parent) return null;
+    const index = Array.prototype.indexOf.call(parent.children, current);
+    if (index < 0) return null;
+    path.unshift(index);
+    current = parent;
+  }
+  return current === svgRoot ? path : null;
+}
+
+function findElementByPath(svgRoot: Element, path: number[]): Element | null {
+  let current: Element = svgRoot;
+  for (const idx of path) {
+    const next = current.children[idx];
+    if (!next) return null;
+    current = next;
+  }
+  return current;
+}
+
+function parseLeadingTranslate(transform: string): {
+  x: number;
+  y: number;
+  rest: string;
+} {
+  const match = transform.match(
+    /^\s*translate\(\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)(?:[\s,]+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?))?\s*\)\s*(.*)$/,
+  );
+  if (!match) {
+    return { x: 0, y: 0, rest: transform.trim() };
+  }
+  const x = Number.parseFloat(match[1]);
+  const y = match[2] !== undefined ? Number.parseFloat(match[2]) : 0;
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+    rest: match[3].trim(),
+  };
+}
+
+function buildTranslateTransform(x: number, y: number, rest: string): string {
+  const rx = Math.round(x * 100) / 100;
+  const ry = Math.round(y * 100) / 100;
+  if (rx === 0 && ry === 0) {
+    return rest;
+  }
+  const translatePart = `translate(${rx}, ${ry})`;
+  return rest ? `${translatePart} ${rest}` : translatePart;
+}
+
+function getFallbackBoxSize(svgContent: string): { width?: number; height?: number } {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgContent, "image/svg+xml");
+  const svg = doc.documentElement;
+  if (!svg || svg.tagName.toLowerCase() !== "svg") return {};
+
+  const hasW = Boolean(svg.getAttribute("width")?.trim());
+  const hasH = Boolean(svg.getAttribute("height")?.trim());
+  if (hasW && hasH) return {};
+
+  const vb = svg
+    .getAttribute("viewBox")
+    ?.trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (vb && vb.length === 4 && vb.every((n) => Number.isFinite(n)) && vb[2] > 0 && vb[3] > 0) {
+    return {
+      width: hasW ? undefined : vb[2],
+      height: hasH ? undefined : vb[3],
+    };
+  }
+
+  return {
+    width: hasW ? undefined : 300,
+    height: hasH ? undefined : 300,
+  };
+}
+
+export function SvgCanvas({
+  svgContent,
+  theme,
+  lang,
+  zoom,
+  pan,
+  selectedPath,
+  timelineState,
+  onChromaticRoundsChange,
+  onZoomChange,
+  onPanChange,
+  onSelectPath,
+  onMoveElement,
+}: SvgCanvasProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const svgHostRef = useRef<HTMLDivElement>(null);
+  const fallbackSize = useMemo(() => getFallbackBoxSize(svgContent), [svgContent]);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const [isPanning, setIsPanning] = useState(false);
+  const [isMoving, setIsMoving] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [altPressed, setAltPressed] = useState(false);
+  const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+  const moveStartRef = useRef<{
+    path: number[];
+    clientX: number;
+    clientY: number;
+    baseX: number;
+    baseY: number;
+    restTransform: string;
+    invA: number;
+    invB: number;
+    invC: number;
+    invD: number;
+    initialTransform: string;
+    lastTransform: string | null;
+  } | null>(null);
+  const [selectionBox, setSelectionBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const syncSelectionBox = (path: number[] | null) => {
+    const host = svgHostRef.current;
+    const container = containerRef.current;
+    if (!host || !container || !path) {
+      setSelectionBox(null);
+      return;
+    }
+    const svgEl = host.querySelector("svg");
+    if (!svgEl) {
+      setSelectionBox(null);
+      return;
+    }
+    const target = findElementByPath(svgEl, path);
+    if (!target) {
+      setSelectionBox(null);
+      return;
+    }
+    const rect = target.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelectionBox(null);
+      return;
+    }
+    setSelectionBox({
+      left: rect.left - containerRect.left,
+      top: rect.top - containerRect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.code === "Space" &&
+        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+      ) {
+        setSpacePressed(true);
+      }
+      if (e.key === "Alt" || e.altKey) {
+        setAltPressed(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        setSpacePressed(false);
+      }
+      if (e.key === "Alt" || !e.altKey) {
+        setAltPressed(false);
+      }
+    };
+    const onBlur = () => {
+      setSpacePressed(false);
+      setAltPressed(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  const modifiedTimelineElsRef = useRef<
+    Array<{
+      el: SVGElement;
+      display: string;
+      fill: string;
+      stroke: string;
+      strokeWidth: string;
+      vectorEffect: string;
+      strokeDasharray: string;
+      fillOpacity: string;
+    }>
+  >([]);
+  const activeAnimsRef = useRef<Animation[]>([]);
+  const tempTimelineNodesRef = useRef<Element[]>([]);
+
+  const restoreTimelineEls = () => {
+    for (const anim of activeAnimsRef.current) {
+      anim.cancel();
+    }
+    activeAnimsRef.current = [];
+    for (const node of tempTimelineNodesRef.current) {
+      node.remove();
+    }
+    tempTimelineNodesRef.current = [];
+    for (const item of modifiedTimelineElsRef.current) {
+      item.el.style.display = item.display;
+      item.el.style.fill = item.fill;
+      item.el.style.stroke = item.stroke;
+      item.el.style.strokeWidth = item.strokeWidth;
+      item.el.style.vectorEffect = item.vectorEffect;
+      item.el.style.strokeDasharray = item.strokeDasharray;
+      item.el.style.fillOpacity = item.fillOpacity;
+    }
+    modifiedTimelineElsRef.current = [];
+  };
+
+  // Detect which playable elements actually have color or gradients, and how many brush rounds to use
+  useEffect(() => {
+    if (!timelineState?.active || !onChromaticRoundsChange) return;
+    restoreTimelineEls();
+    const svgEl = svgHostRef.current?.querySelector("svg");
+    if (!svgEl) return;
+
+    let svgArea = 0;
+    const vb = svgEl.viewBox?.baseVal;
+    if (vb && vb.width > 0 && vb.height > 0) {
+      svgArea = vb.width * vb.height;
+    } else {
+      try {
+        const rootBox = svgEl.getBBox();
+        svgArea = rootBox.width * rootBox.height;
+      } catch {
+        svgArea = 0;
+      }
+    }
+    if (svgArea <= 0) svgArea = 10000;
+
+    const nextRounds = new Map<string, number>();
+    for (const path of timelineState.playablePaths) {
+      const el = findElementByPath(svgEl, path);
+      if (!(el instanceof SVGElement)) continue;
+      const cs = getComputedStyle(el);
+      const fillInfo = to16LevelGray(cs.fill);
+      const strokeInfo = to16LevelGray(cs.stroke);
+      if (fillInfo.isChromaticOrGradient || strokeInfo.isChromaticOrGradient) {
+        let rounds = 1;
+        if (fillInfo.isChromaticOrGradient && el instanceof SVGGraphicsElement) {
+          try {
+            const bbox = el.getBBox();
+            const areaRatio = (bbox.width * bbox.height) / svgArea;
+            if (bbox.width > 0 && bbox.height > 0 && areaRatio >= 0.002) {
+              rounds = 3;
+            }
+          } catch {
+            rounds = 1;
+          }
+        }
+        nextRounds.set(pathKey(path), rounds);
+      }
+    }
+    onChromaticRoundsChange(nextRounds);
+  }, [svgContent, timelineState?.active, timelineState?.playablePaths]);
+
+  useEffect(() => {
+    restoreTimelineEls();
+
+    if (!timelineState?.active) return;
+    const svgEl = svgHostRef.current?.querySelector("svg");
+    if (!svgEl) return;
+
+    const { playablePaths, steps, currentStep, colorMode, strokeAnim, isPlaying, stepMs } =
+      timelineState;
+    const drawn = new Set<string>();
+    const completedRounds = new Map<string, number>();
+    const totalRoundsMap = new Map<string, number>();
+
+    const limit = Math.min(Math.max(0, currentStep), steps.length);
+    for (let i = 0; i < limit; i++) {
+      const step = steps[i];
+      const key = pathKey(step.path);
+      if (step.phase === "draw") {
+        drawn.add(key);
+      } else {
+        const r = step.colorRound ?? 1;
+        const prev = completedRounds.get(key) ?? 0;
+        if (r > prev) completedRounds.set(key, r);
+        if (step.colorRounds) totalRoundsMap.set(key, step.colorRounds);
+      }
+    }
+    for (const step of steps) {
+      if (step.phase === "color" && step.colorRounds) {
+        const key = pathKey(step.path);
+        if (!totalRoundsMap.has(key)) totalRoundsMap.set(key, step.colorRounds);
+      }
+    }
+
+    const saveEl = (el: SVGElement) => {
+      const existing = modifiedTimelineElsRef.current.find((item) => item.el === el);
+      if (existing) return existing;
+      const entry = {
+        el,
+        display: el.style.display,
+        fill: el.style.fill,
+        stroke: el.style.stroke,
+        strokeWidth: el.style.strokeWidth,
+        vectorEffect: el.style.vectorEffect,
+        strokeDasharray: el.style.strokeDasharray,
+        fillOpacity: el.style.fillOpacity,
+      };
+      modifiedTimelineElsRef.current.push(entry);
+      return entry;
+    };
+
+    // Resolve all playable elements BEFORE inserting any temporary clones
+    const resolvedEls: Array<{ path: number[]; key: string; el: SVGElement }> = [];
+    for (const path of playablePaths) {
+      const el = findElementByPath(svgEl, path);
+      if (el instanceof SVGElement) {
+        resolvedEls.push({ path, key: pathKey(path), el });
+      }
+    }
+
+    const activeStep = isPlaying && limit > 0 ? steps[limit - 1] : null;
+    const activeKey = activeStep ? pathKey(activeStep.path) : null;
+
+    let brushDefsEl: SVGDefsElement | null = null;
+    const ensureBrushDefs = () => {
+      if (brushDefsEl) return brushDefsEl;
+      brushDefsEl = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+      brushDefsEl.setAttribute("data-timeline-brush-defs", "true");
+      svgEl.appendChild(brushDefsEl);
+      tempTimelineNodesRef.current.push(brushDefsEl);
+      return brushDefsEl;
+    };
+    let maskCounter = 0;
+
+    for (const { key, el } of resolvedEls) {
+      if (!drawn.has(key)) {
+        saveEl(el);
+        el.style.display = "none";
+        continue;
+      }
+
+      if (colorMode === "sync") continue;
+
+      const cs = getComputedStyle(el);
+      const fillInfo = to16LevelGray(cs.fill);
+      const strokeInfo = to16LevelGray(cs.stroke);
+      if (!fillInfo.isChromaticOrGradient && !strokeInfo.isChromaticOrGradient) continue;
+
+      const doneRounds = completedRounds.get(key) ?? 0;
+      const totalRounds = totalRoundsMap.get(key) ?? 1;
+      const isAnimatingThisColor = activeStep?.phase === "color" && activeKey === key;
+      const staticRounds = isAnimatingThisColor ? Math.max(0, doneRounds - 1) : doneRounds;
+
+      if (doneRounds === 0) {
+        saveEl(el);
+        if (fillInfo.isChromaticOrGradient) el.style.fill = fillInfo.gray;
+        if (strokeInfo.isChromaticOrGradient) el.style.stroke = strokeInfo.gray;
+      } else if (
+        totalRounds > 1 &&
+        (staticRounds < totalRounds || isAnimatingThisColor) &&
+        el instanceof SVGGraphicsElement
+      ) {
+        let bbox: DOMRect | null = null;
+        try {
+          bbox = el.getBBox();
+        } catch {
+          bbox = null;
+        }
+        if (bbox && bbox.width > 0 && bbox.height > 0) {
+          saveEl(el);
+          const clone = el.cloneNode(true) as SVGElement;
+          clone.removeAttribute("id");
+          clone.style.pointerEvents = "none";
+
+          if (fillInfo.isChromaticOrGradient) el.style.fill = fillInfo.gray;
+          if (strokeInfo.isChromaticOrGradient) el.style.stroke = strokeInfo.gray;
+
+          const defs = ensureBrushDefs();
+          const maskId = `tl-brush-mask-${++maskCounter}`;
+          const maskEl = document.createElementNS("http://www.w3.org/2000/svg", "mask");
+          maskEl.setAttribute("id", maskId);
+          maskEl.setAttribute("maskUnits", "userSpaceOnUse");
+          const pad = Math.max(bbox.width, bbox.height) * 0.5 + 10;
+          maskEl.setAttribute("x", String(bbox.x - pad));
+          maskEl.setAttribute("y", String(bbox.y - pad));
+          maskEl.setAttribute("width", String(bbox.width + pad * 2));
+          maskEl.setAttribute("height", String(bbox.height + pad * 2));
+
+          for (let r = 1; r <= staticRounds; r++) {
+            const plan = buildBrushRoundPlan(bbox, key, r, totalRounds);
+            appendBrushRoundToMask(maskEl, plan, false, 0, activeAnimsRef.current);
+          }
+
+          if (isAnimatingThisColor) {
+            const animRound = activeStep?.colorRound ?? doneRounds;
+            const duration = Math.max(60, stepMs * 0.92);
+            const plan = buildBrushRoundPlan(bbox, key, animRound, totalRounds);
+            appendBrushRoundToMask(maskEl, plan, true, duration, activeAnimsRef.current);
+          }
+
+          defs.appendChild(maskEl);
+          clone.setAttribute("mask", `url(#${maskId})`);
+          el.parentElement?.insertBefore(clone, el.nextSibling);
+          tempTimelineNodesRef.current.push(clone);
+        }
+      } else if (isAnimatingThisColor && totalRounds === 1) {
+        const duration = Math.max(40, stepMs * 0.9);
+        const hasGradient =
+          (fillInfo.isChromaticOrGradient && cs.fill.startsWith("url(")) ||
+          (strokeInfo.isChromaticOrGradient && cs.stroke.startsWith("url("));
+
+        if (hasGradient) {
+          activeAnimsRef.current.push(
+            el.animate(
+              cs.filter === "none"
+                ? [{ filter: "grayscale(1)" }, { filter: "grayscale(0)" }]
+                : [{ opacity: 0.4 }, { opacity: 1 }],
+              { duration, easing: "ease-out" },
+            ),
+          );
+        } else {
+          const from: Keyframe = {};
+          const to: Keyframe = {};
+          if (fillInfo.isChromaticOrGradient) {
+            from.fill = fillInfo.gray;
+            to.fill = cs.fill;
+          }
+          if (strokeInfo.isChromaticOrGradient) {
+            from.stroke = strokeInfo.gray;
+            to.stroke = cs.stroke;
+          }
+          if (Object.keys(from).length > 0) {
+            activeAnimsRef.current.push(
+              el.animate([from, to], { duration, easing: "ease-out" }),
+            );
+          }
+        }
+      }
+    }
+
+    if (isPlaying && activeStep && strokeAnim && activeStep.phase === "draw") {
+      const activeEl = resolvedEls.find((item) => item.key === activeKey)?.el;
+      if (activeEl instanceof SVGElement) {
+        const cs = getComputedStyle(activeEl);
+        const duration = Math.max(40, stepMs * 0.9);
+        if (activeEl instanceof SVGGeometryElement) {
+          let len = 0;
+          try {
+            len = activeEl.getTotalLength();
+          } catch {
+            len = 0;
+          }
+          if (len > 0) {
+            const saved = saveEl(activeEl);
+            const hasStroke = cs.stroke && cs.stroke !== "none";
+            if (hasStroke) {
+              activeEl.style.strokeDasharray = `${len}`;
+              const anim = activeEl.animate(
+                [{ strokeDashoffset: len }, { strokeDashoffset: 0 }],
+                { duration, easing: "ease-out" },
+              );
+              anim.onfinish = () => {
+                activeEl.style.strokeDasharray = saved.strokeDasharray;
+              };
+              activeAnimsRef.current.push(anim);
+            } else {
+              const outlineColor =
+                cs.fill && cs.fill !== "none" && !cs.fill.startsWith("url(")
+                  ? cs.fill
+                  : "#888888";
+              activeEl.style.stroke = outlineColor;
+              activeEl.style.strokeWidth = "1.5";
+              activeEl.style.vectorEffect = "non-scaling-stroke";
+              activeEl.style.strokeDasharray = `${len}`;
+              const anim = activeEl.animate(
+                [
+                  { strokeDashoffset: len, fillOpacity: 0 },
+                  { strokeDashoffset: 0, fillOpacity: 0.25, offset: 0.75 },
+                  { strokeDashoffset: 0, fillOpacity: 1, offset: 1 },
+                ],
+                { duration, easing: "ease-out" },
+              );
+              anim.onfinish = () => {
+                activeEl.style.stroke = saved.stroke;
+                activeEl.style.strokeWidth = saved.strokeWidth;
+                activeEl.style.vectorEffect = saved.vectorEffect;
+                activeEl.style.strokeDasharray = saved.strokeDasharray;
+                activeEl.style.fillOpacity = saved.fillOpacity;
+              };
+              activeAnimsRef.current.push(anim);
+            }
+          }
+        } else {
+          activeAnimsRef.current.push(
+            activeEl.animate([{ opacity: 0 }, { opacity: 1 }], {
+              duration,
+              easing: "ease-out",
+            }),
+          );
+        }
+      }
+    }
+
+    return () => {
+      restoreTimelineEls();
+    };
+  }, [svgContent, timelineState]);
+
+  useEffect(() => {
+    syncSelectionBox(selectedPath);
+  }, [svgContent, selectedPath, zoom, pan, timelineState]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      onZoomChange(zoomRef.current * factor);
+    };
+
+    const handleWindowCtrlWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+
+    container.addEventListener("wheel", handleNativeWheel, { passive: false });
+    window.addEventListener("wheel", handleWindowCtrlWheel, { passive: false });
+    return () => {
+      container.removeEventListener("wheel", handleNativeWheel);
+      window.removeEventListener("wheel", handleWindowCtrlWheel);
+    };
+  }, [onZoomChange]);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (e.button === 1 || (e.button === 0 && spacePressed)) {
+      e.preventDefault();
+      setIsPanning(true);
+      panStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        panX: pan.x,
+        panY: pan.y,
+      };
+      return;
+    }
+
+    if (e.button === 0 && e.altKey && selectedPath && selectedPath.length > 0) {
+      e.preventDefault();
+      const svgEl = svgHostRef.current?.querySelector("svg");
+      if (!svgEl) return;
+      const target = findElementByPath(svgEl, selectedPath);
+      if (!target) return;
+      const refEl =
+        target.parentElement instanceof SVGGraphicsElement ? target.parentElement : svgEl;
+      const ctm = refEl.getScreenCTM();
+      if (!ctm) return;
+      const inv = ctm.inverse();
+      const initialTransform = target.getAttribute("transform") ?? "";
+      const { x: baseX, y: baseY, rest } = parseLeadingTranslate(initialTransform);
+      moveStartRef.current = {
+        path: selectedPath,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        baseX,
+        baseY,
+        restTransform: rest,
+        invA: inv.a,
+        invB: inv.b,
+        invC: inv.c,
+        invD: inv.d,
+        initialTransform,
+        lastTransform: null,
+      };
+      setIsMoving(true);
+      return;
+    }
+
+    if (e.button === 0) {
+      const host = svgHostRef.current;
+      const svgEl = host?.querySelector("svg");
+      if (svgEl && e.target instanceof Element && svgEl.contains(e.target)) {
+        const path = getElementPathFromSvg(svgEl, e.target);
+        onSelectPath(path);
+      } else {
+        onSelectPath(null);
+      }
+    }
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (isMoving && moveStartRef.current) {
+      const start = moveStartRef.current;
+      const svgEl = svgHostRef.current?.querySelector("svg");
+      const target = svgEl ? findElementByPath(svgEl, start.path) : null;
+      if (!target) return;
+      const dxScreen = e.clientX - start.clientX;
+      const dyScreen = e.clientY - start.clientY;
+      const dx = start.invA * dxScreen + start.invC * dyScreen;
+      const dy = start.invB * dxScreen + start.invD * dyScreen;
+      const nextTransform = buildTranslateTransform(
+        start.baseX + dx,
+        start.baseY + dy,
+        start.restTransform,
+      );
+      start.lastTransform = nextTransform;
+      if (nextTransform === "") {
+        target.removeAttribute("transform");
+      } else {
+        target.setAttribute("transform", nextTransform);
+      }
+      syncSelectionBox(start.path);
+      return;
+    }
+
+    if (!isPanning) return;
+    onPanChange({
+      x: panStartRef.current.panX + (e.clientX - panStartRef.current.x),
+      y: panStartRef.current.panY + (e.clientY - panStartRef.current.y),
+    });
+  };
+
+  const handleMouseUp = () => {
+    if (isMoving && moveStartRef.current) {
+      const { path, lastTransform, initialTransform } = moveStartRef.current;
+      moveStartRef.current = null;
+      setIsMoving(false);
+      if (lastTransform !== null && lastTransform !== initialTransform) {
+        onMoveElement(path, lastTransform);
+      }
+    }
+    setIsPanning(false);
+  };
+
+  const cursorClass =
+    spacePressed || isPanning
+      ? "cursor-grab active:cursor-grabbing"
+      : (altPressed || isMoving) && selectedPath && selectedPath.length > 0
+        ? "cursor-move"
+        : "cursor-default";
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+      onMouseLeave={handleMouseUp}
+      className={`relative flex h-full w-full items-center justify-center overflow-hidden select-none ${
+        theme === "dark" ? "checkerboard-dark" : "checkerboard-light"
+      } ${cursorClass}`}
+    >
+      <div
+        ref={svgHostRef}
+        style={{
+          width: fallbackSize.width ? `${fallbackSize.width}px` : undefined,
+          height: fallbackSize.height ? `${fallbackSize.height}px` : undefined,
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transformOrigin: "center center",
+        }}
+        className={`bg-transparent shadow-2xl ring-1 ring-white/10 [&_svg]:block [&_svg]:max-w-none ${
+          fallbackSize.width || fallbackSize.height ? "[&_svg]:h-full [&_svg]:w-full" : ""
+        }`}
+        dangerouslySetInnerHTML={{ __html: svgContent }}
+      />
+
+      {selectionBox && (
+        <>
+          <div
+            style={{
+              left: selectionBox.left,
+              top: selectionBox.top,
+              width: selectionBox.width,
+              height: selectionBox.height,
+            }}
+            className="pointer-events-none absolute border border-blue-500 bg-blue-500/10"
+          />
+          {[
+            {
+              key: "top-left",
+              axis: "v",
+              style: { left: selectionBox.left, top: 0, height: Math.max(0, selectionBox.top) },
+            },
+            {
+              key: "top-right",
+              axis: "v",
+              style: {
+                left: selectionBox.left + Math.max(0, selectionBox.width - 1),
+                top: 0,
+                height: Math.max(0, selectionBox.top),
+              },
+            },
+            {
+              key: "bottom-left",
+              axis: "v",
+              style: {
+                left: selectionBox.left,
+                top: Math.max(0, selectionBox.top + selectionBox.height),
+                bottom: 0,
+              },
+            },
+            {
+              key: "bottom-right",
+              axis: "v",
+              style: {
+                left: selectionBox.left + Math.max(0, selectionBox.width - 1),
+                top: Math.max(0, selectionBox.top + selectionBox.height),
+                bottom: 0,
+              },
+            },
+            {
+              key: "left-top",
+              axis: "h",
+              style: { left: 0, top: selectionBox.top, width: Math.max(0, selectionBox.left) },
+            },
+            {
+              key: "left-bottom",
+              axis: "h",
+              style: {
+                left: 0,
+                top: selectionBox.top + Math.max(0, selectionBox.height - 1),
+                width: Math.max(0, selectionBox.left),
+              },
+            },
+            {
+              key: "right-top",
+              axis: "h",
+              style: {
+                left: Math.max(0, selectionBox.left + selectionBox.width),
+                top: selectionBox.top,
+                right: 0,
+              },
+            },
+            {
+              key: "right-bottom",
+              axis: "h",
+              style: {
+                left: Math.max(0, selectionBox.left + selectionBox.width),
+                top: selectionBox.top + Math.max(0, selectionBox.height - 1),
+                right: 0,
+              },
+            },
+          ].map(({ key, axis, style }) => (
+            <div
+              key={key}
+              style={style}
+              className={`pointer-events-none absolute border-dashed border-blue-400/50 ${
+                axis === "v" ? "border-l" : "border-t"
+              }`}
+            />
+          ))}
+        </>
+      )}
+
+      <div className="pointer-events-none absolute right-3 bottom-3 rounded-md border border-border bg-background/80 px-2.5 py-1 font-mono text-xs text-muted backdrop-blur">
+        {Math.round(zoom * 100)}% · {t(lang, "canvasHint")}
+      </div>
+    </div>
+  );
+}
