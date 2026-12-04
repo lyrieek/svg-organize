@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Lang, t } from "../i18n";
 import { appendBrushRoundToMask, buildBrushRoundPlan } from "../utils/brushMask";
@@ -85,6 +85,51 @@ function buildTranslateTransform(x: number, y: number, rest: string): string {
   return rest ? `${translatePart} ${rest}` : translatePart;
 }
 
+const UNSAFE_URL_RE = /^[\s\u0000-\u001f]*(javascript|vbscript):/i;
+const URL_ATTRS = new Set(["href", "xlink:href", "src", "action", "formaction"]);
+
+/**
+ * Parse and sanitize SVG markup in an inert XML document before mounting into Shadow DOM.
+ * Replaces <script> with an inert <metadata> placeholder to preserve child indices for layer paths.
+ */
+function createSanitizedSvgElement(svgContent: string): Element | null {
+  if (!svgContent.trim()) return null;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgContent, "image/svg+xml");
+  if (doc.querySelector("parsererror")) return null;
+  const root = doc.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg") return null;
+
+  const elements = Array.from(doc.querySelectorAll("*"));
+  for (const el of elements) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === "script") {
+      const placeholder = doc.createElementNS("http://www.w3.org/2000/svg", "metadata");
+      placeholder.setAttribute("data-sanitized-script", "");
+      el.replaceWith(placeholder);
+      continue;
+    }
+
+    if (tag === "style" && el.textContent && el.textContent.includes(":root")) {
+      // Shadow DOM does not match :root; rewrite :root to :host so SVG CSS variables still resolve.
+      el.textContent = el.textContent.replace(/:root(?![\w-])/g, ":host");
+    }
+
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on")) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (URL_ATTRS.has(name) && UNSAFE_URL_RE.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+
+  return document.importNode(root, true);
+}
+
 function getFallbackBoxSize(svgContent: string): { width?: number; height?: number } {
   const parser = new DOMParser();
   const doc = parser.parseFromString(svgContent, "image/svg+xml");
@@ -129,6 +174,8 @@ export function SvgCanvas({
 }: SvgCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgHostRef = useRef<HTMLDivElement>(null);
+  const shadowStyleRef = useRef<HTMLStyleElement | null>(null);
+  const shadowContentRef = useRef<HTMLDivElement | null>(null);
   const fallbackSize = useMemo(() => getFallbackBoxSize(svgContent), [svgContent]);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
@@ -158,14 +205,56 @@ export function SvgCanvas({
     height: number;
   } | null>(null);
 
-  const syncSelectionBox = (path: number[] | null) => {
+  const getSvgElement = (): SVGSVGElement | null => {
+    return shadowContentRef.current?.querySelector("svg") ?? null;
+  };
+
+  useLayoutEffect(() => {
     const host = svgHostRef.current;
+    if (!host) return;
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+
+    let styleEl = shadowStyleRef.current;
+    if (!styleEl) {
+      styleEl = document.createElement("style");
+      shadow.appendChild(styleEl);
+      shadowStyleRef.current = styleEl;
+    }
+    const fillBox = fallbackSize.width || fallbackSize.height;
+    styleEl.textContent = `:host{display:block;}svg{display:block;max-width:none;${
+      fillBox ? "width:100%;height:100%;" : ""
+    }}`;
+  }, [fallbackSize]);
+
+  useLayoutEffect(() => {
+    const host = svgHostRef.current;
+    if (!host) return;
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+
+    let contentEl = shadowContentRef.current;
+    if (!contentEl) {
+      contentEl = document.createElement("div");
+      contentEl.style.width = "100%";
+      contentEl.style.height = "100%";
+      shadow.appendChild(contentEl);
+      shadowContentRef.current = contentEl;
+    }
+
+    const sanitizedSvg = createSanitizedSvgElement(svgContent);
+    if (sanitizedSvg) {
+      contentEl.replaceChildren(sanitizedSvg);
+    } else {
+      contentEl.replaceChildren();
+    }
+  }, [svgContent]);
+
+  const syncSelectionBox = (path: number[] | null) => {
     const container = containerRef.current;
-    if (!host || !container || !path) {
+    if (!container || !path) {
       setSelectionBox(null);
       return;
     }
-    const svgEl = host.querySelector("svg");
+    const svgEl = getSvgElement();
     if (!svgEl) {
       setSelectionBox(null);
       return;
@@ -263,7 +352,7 @@ export function SvgCanvas({
   useEffect(() => {
     if (!timelineState?.active || !onChromaticRoundsChange) return;
     restoreTimelineEls();
-    const svgEl = svgHostRef.current?.querySelector("svg");
+    const svgEl = getSvgElement();
     if (!svgEl) return;
 
     let svgArea = 0;
@@ -310,7 +399,7 @@ export function SvgCanvas({
     restoreTimelineEls();
 
     if (!timelineState?.active) return;
-    const svgEl = svgHostRef.current?.querySelector("svg");
+    const svgEl = getSvgElement();
     if (!svgEl) return;
 
     const { playablePaths, steps, currentStep, colorMode, strokeAnim, isPlaying, stepMs } =
@@ -596,7 +685,7 @@ export function SvgCanvas({
 
     if (e.button === 0 && e.altKey && selectedPath && selectedPath.length > 0) {
       e.preventDefault();
-      const svgEl = svgHostRef.current?.querySelector("svg");
+      const svgEl = getSvgElement();
       if (!svgEl) return;
       const target = findElementByPath(svgEl, selectedPath);
       if (!target) return;
@@ -626,10 +715,10 @@ export function SvgCanvas({
     }
 
     if (e.button === 0) {
-      const host = svgHostRef.current;
-      const svgEl = host?.querySelector("svg");
-      if (svgEl && e.target instanceof Element && svgEl.contains(e.target)) {
-        const path = getElementPathFromSvg(svgEl, e.target);
+      const svgEl = getSvgElement();
+      const rawTarget = e.nativeEvent.composedPath?.()[0] ?? e.target;
+      if (svgEl && rawTarget instanceof Element && svgEl.contains(rawTarget)) {
+        const path = getElementPathFromSvg(svgEl, rawTarget);
         onSelectPath(path);
       } else {
         onSelectPath(null);
@@ -640,7 +729,7 @@ export function SvgCanvas({
   const handleMouseMove = (e: React.MouseEvent) => {
     if (isMoving && moveStartRef.current) {
       const start = moveStartRef.current;
-      const svgEl = svgHostRef.current?.querySelector("svg");
+      const svgEl = getSvgElement();
       const target = svgEl ? findElementByPath(svgEl, start.path) : null;
       if (!target) return;
       const dxScreen = e.clientX - start.clientX;
@@ -707,10 +796,7 @@ export function SvgCanvas({
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           transformOrigin: "center center",
         }}
-        className={`bg-transparent shadow-2xl ring-1 ring-white/10 [&_svg]:block [&_svg]:max-w-none ${
-          fallbackSize.width || fallbackSize.height ? "[&_svg]:h-full [&_svg]:w-full" : ""
-        }`}
-        dangerouslySetInnerHTML={{ __html: svgContent }}
+        className="bg-transparent shadow-2xl ring-1 ring-white/10"
       />
 
       {selectionBox && (

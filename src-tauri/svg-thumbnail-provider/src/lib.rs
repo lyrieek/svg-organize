@@ -267,7 +267,7 @@ pub extern "system" fn DllMain(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn DllGetClassObject(
+extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
     riid: *const GUID,
     ppv: *mut *mut c_void,
@@ -290,7 +290,7 @@ pub extern "system" fn DllGetClassObject(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn DllCanUnloadNow() -> HRESULT {
+extern "system" fn DllCanUnloadNow() -> HRESULT {
     if DLL_REF_COUNT.load(Ordering::Acquire) == 0 {
         S_OK
     } else {
