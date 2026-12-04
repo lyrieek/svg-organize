@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "build-win": "tauri build --no-bundle && copy /Y scripts\\svg-assoc.cmd src-tauri\\target\\release\\ && copy /Y scripts\\svg-assoc.ps1 src-tauri\\target\\release\\",
+    "build-win": "tauri build --no-bundle && cargo build --release -p svg-thumbnail-provider --manifest-path src-tauri/Cargo.toml && copy /Y scripts\\svg-assoc.cmd src-tauri\\target\\release\\ && copy /Y scripts\\svg-assoc.ps1 src-tauri\\target\\release\\",
     "format": "oxfmt",
     "format:check": "oxfmt --check"
   },

@@ -3628,6 +3628,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "svg-thumbnail-provider"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "resvg",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

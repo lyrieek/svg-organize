@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "svg-thumbnail-provider"]
+
 [package]
 name = "svg-organize"
 version = "0.1.0"
