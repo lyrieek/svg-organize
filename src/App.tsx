@@ -95,9 +95,11 @@ export function App() {
   const [timelineStep, setTimelineStep] = useState(0);
   const [customStepMs, setCustomStepMs] = useState<number | null>(null);
   const [timelineStrokeAnim, setTimelineStrokeAnim] = useState(true);
+  const [timelineSketchRetry, setTimelineSketchRetry] = useState(true);
   const [timelineLengthWeighted, setTimelineLengthWeighted] = useState(true);
   const [timelineColorMode, setTimelineColorMode] = useState<TimelineColorMode>("group");
   const [chromaticRounds, setChromaticRounds] = useState<Map<string, number>>(() => new Map());
+  const [draftKeys, setDraftKeys] = useState<Set<string>>(() => new Set());
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -112,9 +114,21 @@ export function App() {
 
   const chromaticKeys = useMemo(() => new Set(chromaticRounds.keys()), [chromaticRounds]);
 
+  const activeDraftKeys = useMemo(
+    () => (timelineStrokeAnim && timelineSketchRetry ? draftKeys : new Set<string>()),
+    [timelineStrokeAnim, timelineSketchRetry, draftKeys],
+  );
+
   const timelineSteps = useMemo(
-    () => buildTimelineSteps(playableGroups, timelineColorMode, chromaticKeys, chromaticRounds),
-    [playableGroups, timelineColorMode, chromaticKeys, chromaticRounds],
+    () =>
+      buildTimelineSteps(
+        playableGroups,
+        timelineColorMode,
+        chromaticKeys,
+        chromaticRounds,
+        activeDraftKeys,
+      ),
+    [playableGroups, timelineColorMode, chromaticKeys, chromaticRounds, activeDraftKeys],
   );
 
   const nodeComplexityWeights = useMemo(
@@ -152,6 +166,9 @@ export function App() {
     );
   }, [timelineSteps.length]);
 
+  const timelineStepRef = React.useRef(timelineStep);
+  timelineStepRef.current = timelineStep;
+
   useEffect(() => {
     if (!showTimeline || !timelinePlaying) return;
     if (
@@ -162,33 +179,62 @@ export function App() {
       setTimelinePlaying(false);
       return;
     }
-    if (timelineStep >= timelineSteps.length) {
+    if (timelineStepRef.current >= timelineSteps.length) {
       setTimelinePlaying(false);
       return;
     }
-    const delay = timelineStep === 0 ? Math.min(effectiveStepMs, 60) : activeStepDurationMs;
-    const timer = window.setTimeout(() => {
-      setTimelineStep((prev) => {
-        if (prev >= timelineSteps.length) {
-          setTimelinePlaying(false);
-          return prev;
-        }
-        const next = prev + 1;
-        if (next >= timelineSteps.length) {
-          setTimelinePlaying(false);
-        }
-        return next;
-      });
-    }, delay);
-    return () => window.clearTimeout(timer);
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let accumulatedMs = 0;
+
+    const tick = (now: number) => {
+      const dt = Math.min(100, Math.max(0, now - lastTime));
+      lastTime = now;
+      accumulatedMs += dt;
+
+      let step = timelineStepRef.current;
+      let advanced = false;
+
+      while (step < timelineSteps.length) {
+        const neededMs =
+          step === 0
+            ? Math.min(effectiveStepMs, 60)
+            : getTimelineStepDurationMs(
+                timelineSteps[step - 1],
+                effectiveStepMs,
+                timelineLengthWeighted,
+                nodeComplexityWeights,
+              );
+        if (accumulatedMs < neededMs) break;
+        accumulatedMs -= neededMs;
+        step += 1;
+        advanced = true;
+      }
+
+      if (advanced) {
+        timelineStepRef.current = step;
+        setTimelineStep(step);
+      }
+
+      if (step >= timelineSteps.length) {
+        setTimelinePlaying(false);
+        return;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [
     showTimeline,
     timelinePlaying,
-    timelineStep,
     playablePaths.length,
-    timelineSteps.length,
+    timelineSteps,
     effectiveStepMs,
-    activeStepDurationMs,
+    timelineLengthWeighted,
+    nodeComplexityWeights,
   ]);
 
   const timelineState = useMemo(
@@ -803,6 +849,21 @@ export function App() {
                   return nextRounds;
                 });
               }}
+              onDraftKeysChange={(nextDrafts) => {
+                setDraftKeys((prev) => {
+                  if (prev.size === nextDrafts.size) {
+                    let same = true;
+                    for (const k of nextDrafts) {
+                      if (!prev.has(k)) {
+                        same = false;
+                        break;
+                      }
+                    }
+                    if (same) return prev;
+                  }
+                  return nextDrafts;
+                });
+              }}
               onZoomChange={setZoom}
               onPanChange={setPan}
               onSelectPath={(path) => setSelectedPath(activeTab.id, path)}
@@ -871,6 +932,7 @@ export function App() {
           stepMs={effectiveStepMs}
           isCustomStepMs={customStepMs !== null}
           strokeAnim={timelineStrokeAnim}
+          sketchRetry={timelineSketchRetry}
           lengthWeighted={timelineLengthWeighted}
           colorMode={timelineColorMode}
           onTogglePlay={() => {
@@ -894,6 +956,10 @@ export function App() {
           onStepMsChange={(ms) => setCustomStepMs(ms)}
           onResetAutoStepMs={() => setCustomStepMs(null)}
           onStrokeAnimChange={setTimelineStrokeAnim}
+          onSketchRetryChange={(val) => {
+            setTimelinePlaying(false);
+            setTimelineSketchRetry(val);
+          }}
           onLengthWeightedChange={setTimelineLengthWeighted}
           onColorModeChange={(mode) => {
             setTimelinePlaying(false);

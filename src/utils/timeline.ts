@@ -4,7 +4,8 @@ export type TimelineColorMode = "sync" | "group" | "post";
 
 export interface TimelineStep {
   path: number[];
-  phase: "draw" | "color";
+  phase: "draw_draft" | "erase_draft" | "draw" | "color";
+  draftIndex?: 1 | 2;
   colorRound?: number;
   colorRounds?: number;
 }
@@ -76,8 +77,18 @@ export function buildTimelineSteps(
   colorMode: TimelineColorMode,
   chromaticKeys: Set<string>,
   colorRoundsMap?: Map<string, number>,
+  draftKeys?: Set<string>,
 ): TimelineStep[] {
   const steps: TimelineStep[] = [];
+
+  const pushDrawSteps = (path: number[]) => {
+    if (draftKeys && draftKeys.has(pathKey(path))) {
+      steps.push({ path, phase: "draw_draft", draftIndex: 1 });
+      steps.push({ path, phase: "draw_draft", draftIndex: 2 });
+      steps.push({ path, phase: "erase_draft" });
+    }
+    steps.push({ path, phase: "draw" });
+  };
 
   const pushColorSteps = (path: number[]) => {
     const key = pathKey(path);
@@ -91,7 +102,7 @@ export function buildTimelineSteps(
   if (colorMode === "sync") {
     for (const group of groups) {
       for (const path of group) {
-        steps.push({ path, phase: "draw" });
+        pushDrawSteps(path);
       }
     }
     return steps;
@@ -100,7 +111,7 @@ export function buildTimelineSteps(
   if (colorMode === "group") {
     for (const group of groups) {
       for (const path of group) {
-        steps.push({ path, phase: "draw" });
+        pushDrawSteps(path);
       }
       for (const path of group) {
         pushColorSteps(path);
@@ -112,7 +123,7 @@ export function buildTimelineSteps(
   // "post": draw all in grayscale first, then color chromatic elements one by one
   for (const group of groups) {
     for (const path of group) {
-      steps.push({ path, phase: "draw" });
+      pushDrawSteps(path);
     }
   }
   for (const group of groups) {
@@ -241,7 +252,15 @@ export function getTimelineStepDurationMs(
 ): number {
   const weight = lengthWeighted ? (weights.get(pathKey(step.path)) ?? 1) : 1;
   const phaseMultiplier =
-    step.phase === "color" ? ((step.colorRounds ?? 1) > 1 ? 1.1 : 1.2) : 1;
+    step.phase === "color"
+      ? (step.colorRounds ?? 1) > 1
+        ? 1.1
+        : 1.2
+      : step.phase === "draw_draft"
+        ? 0.6
+        : step.phase === "erase_draft"
+          ? 0.55
+          : 1;
   if (weight === 1 && phaseMultiplier === 1) {
     return baseStepMs;
   }

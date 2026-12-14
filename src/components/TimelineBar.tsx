@@ -13,6 +13,7 @@ interface TimelineBarProps {
   stepMs: number;
   isCustomStepMs: boolean;
   strokeAnim: boolean;
+  sketchRetry: boolean;
   lengthWeighted: boolean;
   colorMode: TimelineColorMode;
   onTogglePlay: () => void;
@@ -21,6 +22,7 @@ interface TimelineBarProps {
   onStepMsChange: (ms: number) => void;
   onResetAutoStepMs: () => void;
   onStrokeAnimChange: (val: boolean) => void;
+  onSketchRetryChange: (val: boolean) => void;
   onLengthWeightedChange: (val: boolean) => void;
   onColorModeChange: (mode: TimelineColorMode) => void;
   onClose: () => void;
@@ -35,6 +37,7 @@ export function TimelineBar({
   stepMs,
   isCustomStepMs,
   strokeAnim,
+  sketchRetry,
   lengthWeighted,
   colorMode,
   onTogglePlay,
@@ -43,6 +46,7 @@ export function TimelineBar({
   onStepMsChange,
   onResetAutoStepMs,
   onStrokeAnimChange,
+  onSketchRetryChange,
   onLengthWeightedChange,
   onColorModeChange,
   onClose,
@@ -54,12 +58,17 @@ export function TimelineBar({
 
   const clampedStep = Math.min(currentStep, totalSteps);
   const activeStep = clampedStep > 0 ? steps[clampedStep - 1] : null;
-  const phaseLabel =
-    activeStep && colorMode !== "sync"
-      ? activeStep.phase === "draw"
-        ? t(lang, "timelinePhaseDraw")
-        : t(lang, "timelinePhaseColor")
-      : null;
+  const phaseLabel = activeStep
+    ? activeStep.phase === "draw_draft"
+      ? t(lang, "timelinePhaseDraft")
+      : activeStep.phase === "erase_draft"
+        ? t(lang, "timelinePhaseErase")
+        : activeStep.phase === "color"
+          ? t(lang, "timelinePhaseColor")
+          : colorMode !== "sync"
+            ? t(lang, "timelinePhaseDraw")
+            : null
+    : null;
 
   const colorModes: Array<{
     key: TimelineColorMode;
@@ -132,6 +141,27 @@ export function TimelineBar({
               {t(lang, "timelineStrokeAnimTip")}
             </Tooltip.Content>
           </Tooltip>
+
+          {/* Sketch Retry Checkbox */}
+          {strokeAnim && (
+            <Tooltip delay={300}>
+              <Tooltip.Trigger>
+                <div className="flex items-center">
+                  <Checkbox isSelected={sketchRetry} onChange={onSketchRetryChange}>
+                    <Checkbox.Content className="flex cursor-pointer items-center gap-1.5 text-xs text-foreground select-none">
+                      <Checkbox.Control className="h-4 w-4">
+                        <Checkbox.Indicator />
+                      </Checkbox.Control>
+                      <span>{t(lang, "timelineSketchRetry")}</span>
+                    </Checkbox.Content>
+                  </Checkbox>
+                </div>
+              </Tooltip.Trigger>
+              <Tooltip.Content className="max-w-64 px-2 py-1 text-xs">
+                {t(lang, "timelineSketchRetryTip")}
+              </Tooltip.Content>
+            </Tooltip>
+          )}
 
           {/* Length-weighted Duration Checkbox */}
           <Tooltip delay={300}>

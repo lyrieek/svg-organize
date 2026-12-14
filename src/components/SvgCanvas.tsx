@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 
 import { Lang, t } from "../i18n";
 import { appendBrushRoundToMask, buildBrushRoundPlan } from "../utils/brushMask";
+import { detectHighDarknessSvg } from "../utils/svgDarkness";
 import { pathKey, TimelineColorMode, TimelineStep, to16LevelGray } from "../utils/timeline";
 
 export interface TimelineCanvasState {
@@ -24,6 +25,7 @@ interface SvgCanvasProps {
   selectedPath: number[] | null;
   timelineState?: TimelineCanvasState;
   onChromaticRoundsChange?: (rounds: Map<string, number>) => void;
+  onDraftKeysChange?: (keys: Set<string>) => void;
   onZoomChange: (zoom: number) => void;
   onPanChange: (pan: { x: number; y: number }) => void;
   onSelectPath: (path: number[] | null) => void;
@@ -83,6 +85,38 @@ function buildTranslateTransform(x: number, y: number, rest: string): string {
   }
   const translatePart = `translate(${rx}, ${ry})`;
   return rest ? `${translatePart} ${rest}` : translatePart;
+}
+
+function hashSeedUnit(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967296;
+}
+
+function computeDraftTransform(
+  bbox: DOMRect | null,
+  totalLength: number,
+  key: string,
+  draftIndex: 1 | 2,
+): string {
+  const diag = bbox ? Math.hypot(bbox.width, bbox.height) : Math.max(20, totalLength * 0.35);
+  const mag = Math.min(28, Math.max(3, diag * 0.045));
+  const baseAngle = hashSeedUnit(`${key}#angle`) * Math.PI * 2;
+  const spread = Math.PI * (0.7 + 0.6 * hashSeedUnit(`${key}#spread`));
+  const angle = draftIndex === 1 ? baseAngle : baseAngle + spread;
+  const dx = Math.round(Math.cos(angle) * mag * 100) / 100;
+  const dy = Math.round(Math.sin(angle) * mag * 100) / 100;
+  const deg = Math.round(((hashSeedUnit(`${key}#rot${draftIndex}`) - 0.5) * 6) * 100) / 100;
+
+  if (bbox && bbox.width > 0 && bbox.height > 0 && Math.abs(deg) > 0.2) {
+    const cx = Math.round((bbox.x + bbox.width * 0.5) * 100) / 100;
+    const cy = Math.round((bbox.y + bbox.height * 0.5) * 100) / 100;
+    return `translate(${dx}, ${dy}) rotate(${deg}, ${cx}, ${cy})`;
+  }
+  return `translate(${dx}, ${dy})`;
 }
 
 const UNSAFE_URL_RE = /^[\s\u0000-\u001f]*(javascript|vbscript):/i;
@@ -167,6 +201,7 @@ export function SvgCanvas({
   selectedPath,
   timelineState,
   onChromaticRoundsChange,
+  onDraftKeysChange,
   onZoomChange,
   onPanChange,
   onSelectPath,
@@ -181,6 +216,7 @@ export function SvgCanvas({
   zoomRef.current = zoom;
   const [isPanning, setIsPanning] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
+  const [isDarkSvg, setIsDarkSvg] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
@@ -248,6 +284,27 @@ export function SvgCanvas({
     }
   }, [svgContent]);
 
+  useEffect(() => {
+    if (theme !== "dark") {
+      setIsDarkSvg(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void detectHighDarknessSvg(svgContent).then((dark) => {
+        if (!cancelled) {
+          setIsDarkSvg(dark);
+        }
+      });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [svgContent, theme]);
+
   const syncSelectionBox = (path: number[] | null) => {
     const container = containerRef.current;
     if (!container || !path) {
@@ -312,20 +369,57 @@ export function SvgCanvas({
     };
   }, []);
 
-  const modifiedTimelineElsRef = useRef<
-    Array<{
-      el: SVGElement;
-      display: string;
-      fill: string;
-      stroke: string;
-      strokeWidth: string;
-      vectorEffect: string;
-      strokeDasharray: string;
-      fillOpacity: string;
-    }>
-  >([]);
+  interface SavedTimelineStyle {
+    display: string;
+    fill: string;
+    stroke: string;
+    strokeWidth: string;
+    vectorEffect: string;
+    strokeDasharray: string;
+    fillOpacity: string;
+  }
+
+  interface CachedTimelineNode {
+    key: string;
+    el: SVGElement;
+    csFill: string;
+    csStroke: string;
+    csFilter: string;
+    fillInfo: { gray: string; isChromaticOrGradient: boolean };
+    strokeInfo: { gray: string; isChromaticOrGradient: boolean };
+    bbox: DOMRect | null;
+    totalLength: number;
+  }
+
+  const modifiedTimelineElsRef = useRef<Map<SVGElement, SavedTimelineStyle>>(new Map());
   const activeAnimsRef = useRef<Animation[]>([]);
   const tempTimelineNodesRef = useRef<Element[]>([]);
+  const timelineCacheRef = useRef<Map<string, CachedTimelineNode>>(new Map());
+  const brushDefsElRef = useRef<SVGDefsElement | null>(null);
+  const brushClonesRef = useRef<
+    Map<string, { clone: SVGElement; maskEl: SVGMaskElement; renderedRounds: number }>
+  >(new Map());
+  const draftClonesRef = useRef<
+    Map<string, { group: SVGGElement; draft1?: SVGElement; draft2?: SVGElement }>
+  >(new Map());
+  const brushMaskCounterRef = useRef(0);
+  const prevTimelineRenderRef = useRef<{
+    active: boolean;
+    svgContent: string;
+    colorMode: TimelineColorMode | null;
+    currentStep: number;
+  }>({ active: false, svgContent: "", colorMode: null, currentStep: -1 });
+
+  const finishActiveAnims = () => {
+    for (const anim of activeAnimsRef.current) {
+      try {
+        anim.finish();
+      } catch {
+        anim.cancel();
+      }
+    }
+    activeAnimsRef.current = [];
+  };
 
   const restoreTimelineEls = () => {
     for (const anim of activeAnimsRef.current) {
@@ -336,21 +430,36 @@ export function SvgCanvas({
       node.remove();
     }
     tempTimelineNodesRef.current = [];
-    for (const item of modifiedTimelineElsRef.current) {
-      item.el.style.display = item.display;
-      item.el.style.fill = item.fill;
-      item.el.style.stroke = item.stroke;
-      item.el.style.strokeWidth = item.strokeWidth;
-      item.el.style.vectorEffect = item.vectorEffect;
-      item.el.style.strokeDasharray = item.strokeDasharray;
-      item.el.style.fillOpacity = item.fillOpacity;
+    brushDefsElRef.current = null;
+    brushClonesRef.current.clear();
+    draftClonesRef.current.clear();
+    brushMaskCounterRef.current = 0;
+
+    for (const [el, item] of modifiedTimelineElsRef.current.entries()) {
+      el.style.display = item.display;
+      el.style.fill = item.fill;
+      el.style.stroke = item.stroke;
+      el.style.strokeWidth = item.strokeWidth;
+      el.style.vectorEffect = item.vectorEffect;
+      el.style.strokeDasharray = item.strokeDasharray;
+      el.style.fillOpacity = item.fillOpacity;
     }
-    modifiedTimelineElsRef.current = [];
+    modifiedTimelineElsRef.current.clear();
+    prevTimelineRenderRef.current = {
+      active: false,
+      svgContent: "",
+      colorMode: null,
+      currentStep: -1,
+    };
   };
 
-  // Detect which playable elements actually have color or gradients, and how many brush rounds to use
+  // Cache computed styles/geometry and detect chromatic rounds once per SVG / timeline activation
   useEffect(() => {
-    if (!timelineState?.active || !onChromaticRoundsChange) return;
+    if (!timelineState?.active) {
+      timelineCacheRef.current.clear();
+      restoreTimelineEls();
+      return;
+    }
     restoreTimelineEls();
     const svgEl = getSvgElement();
     if (!svgEl) return;
@@ -369,55 +478,125 @@ export function SvgCanvas({
     }
     if (svgArea <= 0) svgArea = 10000;
 
+    const nextCache = new Map<string, CachedTimelineNode>();
     const nextRounds = new Map<string, number>();
+    const draftCandidates: Array<{ key: string; score: number }> = [];
+
     for (const path of timelineState.playablePaths) {
       const el = findElementByPath(svgEl, path);
       if (!(el instanceof SVGElement)) continue;
+      const key = pathKey(path);
       const cs = getComputedStyle(el);
       const fillInfo = to16LevelGray(cs.fill);
       const strokeInfo = to16LevelGray(cs.stroke);
+
+      let bbox: DOMRect | null = null;
+      if (el instanceof SVGGraphicsElement) {
+        try {
+          bbox = el.getBBox();
+        } catch {
+          bbox = null;
+        }
+      }
+
+      let totalLength = 0;
+      if (el instanceof SVGGeometryElement) {
+        try {
+          totalLength = el.getTotalLength();
+        } catch {
+          totalLength = 0;
+        }
+      }
+
+      nextCache.set(key, {
+        key,
+        el,
+        csFill: cs.fill,
+        csStroke: cs.stroke,
+        csFilter: cs.filter,
+        fillInfo,
+        strokeInfo,
+        bbox,
+        totalLength,
+      });
+
       if (fillInfo.isChromaticOrGradient || strokeInfo.isChromaticOrGradient) {
         let rounds = 1;
-        if (fillInfo.isChromaticOrGradient && el instanceof SVGGraphicsElement) {
-          try {
-            const bbox = el.getBBox();
-            const areaRatio = (bbox.width * bbox.height) / svgArea;
-            if (bbox.width > 0 && bbox.height > 0 && areaRatio >= 0.002) {
-              rounds = 3;
-            }
-          } catch {
-            rounds = 1;
+        if (fillInfo.isChromaticOrGradient && bbox && bbox.width > 0 && bbox.height > 0) {
+          const areaRatio = (bbox.width * bbox.height) / svgArea;
+          if (areaRatio >= 0.002) {
+            rounds = 3;
           }
         }
-        nextRounds.set(pathKey(path), rounds);
+        nextRounds.set(key, rounds);
+      }
+
+      if (totalLength >= 24) {
+        const area = bbox ? bbox.width * bbox.height : 0;
+        const score = Math.max(area, totalLength * 4);
+        if (score >= Math.max(svgArea * 0.002, 160)) {
+          draftCandidates.push({ key, score });
+        }
       }
     }
-    onChromaticRoundsChange(nextRounds);
+
+    draftCandidates.sort((a, b) => b.score - a.score);
+    const nextDraftKeys = new Set(draftCandidates.slice(0, 20).map((c) => c.key));
+
+    timelineCacheRef.current = nextCache;
+    onChromaticRoundsChange?.(nextRounds);
+    onDraftKeysChange?.(nextDraftKeys);
   }, [svgContent, timelineState?.active, timelineState?.playablePaths]);
 
   useEffect(() => {
-    restoreTimelineEls();
-
-    if (!timelineState?.active) return;
+    if (!timelineState?.active) {
+      if (prevTimelineRenderRef.current.active) {
+        restoreTimelineEls();
+      }
+      return;
+    }
     const svgEl = getSvgElement();
     if (!svgEl) return;
 
     const { playablePaths, steps, currentStep, colorMode, strokeAnim, isPlaying, stepMs } =
       timelineState;
+    const limit = Math.min(Math.max(0, currentStep), steps.length);
+    const prev = prevTimelineRenderRef.current;
+
+    const canIncrementalForward =
+      prev.active &&
+      prev.svgContent === svgContent &&
+      prev.colorMode === colorMode &&
+      prev.currentStep >= 0 &&
+      limit >= prev.currentStep;
+
+    if (!canIncrementalForward) {
+      restoreTimelineEls();
+    } else {
+      finishActiveAnims();
+    }
+
     const drawn = new Set<string>();
+    const draftsDrawnMap = new Map<string, number>();
+    const draftsErasedSet = new Set<string>();
     const completedRounds = new Map<string, number>();
     const totalRoundsMap = new Map<string, number>();
 
-    const limit = Math.min(Math.max(0, currentStep), steps.length);
     for (let i = 0; i < limit; i++) {
       const step = steps[i];
       const key = pathKey(step.path);
       if (step.phase === "draw") {
         drawn.add(key);
+      } else if (step.phase === "draw_draft") {
+        const idx = step.draftIndex ?? 1;
+        const prevIdx = draftsDrawnMap.get(key) ?? 0;
+        if (idx > prevIdx) draftsDrawnMap.set(key, idx);
+      } else if (step.phase === "erase_draft") {
+        draftsErasedSet.add(key);
       } else {
         const r = step.colorRound ?? 1;
-        const prev = completedRounds.get(key) ?? 0;
-        if (r > prev) completedRounds.set(key, r);
+        const prevR = completedRounds.get(key) ?? 0;
+        if (r > prevR) completedRounds.set(key, r);
         if (step.colorRounds) totalRoundsMap.set(key, step.colorRounds);
       }
     }
@@ -428,11 +607,10 @@ export function SvgCanvas({
       }
     }
 
-    const saveEl = (el: SVGElement) => {
-      const existing = modifiedTimelineElsRef.current.find((item) => item.el === el);
+    const saveEl = (el: SVGElement): SavedTimelineStyle => {
+      const existing = modifiedTimelineElsRef.current.get(el);
       if (existing) return existing;
-      const entry = {
-        el,
+      const entry: SavedTimelineStyle = {
         display: el.style.display,
         fill: el.style.fill,
         stroke: el.style.stroke,
@@ -441,45 +619,164 @@ export function SvgCanvas({
         strokeDasharray: el.style.strokeDasharray,
         fillOpacity: el.style.fillOpacity,
       };
-      modifiedTimelineElsRef.current.push(entry);
+      modifiedTimelineElsRef.current.set(el, entry);
       return entry;
     };
 
-    // Resolve all playable elements BEFORE inserting any temporary clones
-    const resolvedEls: Array<{ path: number[]; key: string; el: SVGElement }> = [];
-    for (const path of playablePaths) {
-      const el = findElementByPath(svgEl, path);
-      if (el instanceof SVGElement) {
-        resolvedEls.push({ path, key: pathKey(path), el });
-      }
-    }
+    const ensureBrushDefs = () => {
+      if (brushDefsElRef.current) return brushDefsElRef.current;
+      const defs = document.createElementNS("http://www.w3.org/2000/svg", "defs");
+      defs.setAttribute("data-timeline-brush-defs", "true");
+      svgEl.appendChild(defs);
+      tempTimelineNodesRef.current.push(defs);
+      brushDefsElRef.current = defs;
+      return defs;
+    };
 
     const activeStep = isPlaying && limit > 0 ? steps[limit - 1] : null;
     const activeKey = activeStep ? pathKey(activeStep.path) : null;
 
-    let brushDefsEl: SVGDefsElement | null = null;
-    const ensureBrushDefs = () => {
-      if (brushDefsEl) return brushDefsEl;
-      brushDefsEl = document.createElementNS("http://www.w3.org/2000/svg", "defs");
-      brushDefsEl.setAttribute("data-timeline-brush-defs", "true");
-      svgEl.appendChild(brushDefsEl);
-      tempTimelineNodesRef.current.push(brushDefsEl);
-      return brushDefsEl;
-    };
-    let maskCounter = 0;
+    // Determine which keys need DOM updates on this render
+    const keysToUpdate: string[] = [];
+    if (!canIncrementalForward) {
+      for (const path of playablePaths) {
+        keysToUpdate.push(pathKey(path));
+      }
+    } else {
+      const dirty = new Set<string>();
+      for (let i = prev.currentStep; i < limit; i++) {
+        dirty.add(pathKey(steps[i].path));
+      }
+      for (const k of dirty) {
+        keysToUpdate.push(k);
+      }
+    }
 
-    for (const { key, el } of resolvedEls) {
+    const removeBrushClone = (key: string) => {
+      const entry = brushClonesRef.current.get(key);
+      if (!entry) return;
+      entry.clone.remove();
+      entry.maskEl.remove();
+      brushClonesRef.current.delete(key);
+    };
+
+    const removeDraftClone = (key: string) => {
+      const entry = draftClonesRef.current.get(key);
+      if (!entry) return;
+      entry.group.remove();
+      draftClonesRef.current.delete(key);
+    };
+
+    for (const key of keysToUpdate) {
+      const cached = timelineCacheRef.current.get(key);
+      if (!cached) continue;
+      const { el, fillInfo, strokeInfo, csFill, csStroke, csFilter, bbox, totalLength } = cached;
+
       if (!drawn.has(key)) {
-        saveEl(el);
+        const saved = saveEl(el);
         el.style.display = "none";
+        removeBrushClone(key);
+
+        const draftsDrawn = draftsDrawnMap.get(key) ?? 0;
+        const isErasingThis =
+          isPlaying && activeStep?.phase === "erase_draft" && activeKey === key;
+        const draftsErased = draftsErasedSet.has(key);
+
+        if (draftsDrawn > 0 && (!draftsErased || isErasingThis) && totalLength > 0) {
+          let draftEntry = draftClonesRef.current.get(key);
+          if (!draftEntry) {
+            const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+            group.style.pointerEvents = "none";
+            el.parentElement?.insertBefore(group, el);
+            tempTimelineNodesRef.current.push(group);
+            draftEntry = { group };
+            draftClonesRef.current.set(key, draftEntry);
+          }
+
+          const buildDraftEl = (idx: 1 | 2): SVGElement => {
+            const wrapper = document.createElementNS("http://www.w3.org/2000/svg", "g");
+            wrapper.setAttribute("transform", computeDraftTransform(bbox, totalLength, key, idx));
+            const clone = el.cloneNode(true) as SVGElement;
+            clone.removeAttribute("id");
+            clone.style.display = saved.display;
+            clone.style.opacity = "0.5";
+            clone.style.pointerEvents = "none";
+            const hasStroke = csStroke && csStroke !== "none";
+            if (!hasStroke) {
+              const outlineColor =
+                csFill && csFill !== "none" && !csFill.startsWith("url(") ? csFill : "#888888";
+              clone.style.stroke = outlineColor;
+              clone.style.strokeWidth = "1.5";
+              clone.style.vectorEffect = "non-scaling-stroke";
+              clone.style.fill = "none";
+            }
+            clone.style.strokeDasharray = `${totalLength}`;
+            wrapper.appendChild(clone);
+            draftEntry!.group.appendChild(wrapper);
+            return clone;
+          };
+
+          if (draftsDrawn >= 1 && !draftEntry.draft1) {
+            draftEntry.draft1 = buildDraftEl(1);
+            if (isPlaying && activeStep?.phase === "draw_draft" && activeKey === key && activeStep.draftIndex === 1) {
+              const duration = Math.max(35, stepMs * 0.9);
+              const anim = draftEntry.draft1.animate(
+                [{ strokeDashoffset: totalLength }, { strokeDashoffset: 0 }],
+                { duration, easing: "ease-out" },
+              );
+              activeAnimsRef.current.push(anim);
+            }
+          }
+
+          if (draftsDrawn >= 2 && !draftEntry.draft2) {
+            draftEntry.draft2 = buildDraftEl(2);
+            if (isPlaying && activeStep?.phase === "draw_draft" && activeKey === key && activeStep.draftIndex === 2) {
+              const duration = Math.max(35, stepMs * 0.9);
+              const anim = draftEntry.draft2.animate(
+                [{ strokeDashoffset: totalLength }, { strokeDashoffset: 0 }],
+                { duration, easing: "ease-out" },
+              );
+              activeAnimsRef.current.push(anim);
+            }
+          }
+
+          if (isErasingThis) {
+            const duration = Math.max(35, stepMs * 0.9);
+            const targets = [draftEntry.draft1, draftEntry.draft2].filter(
+              (d): d is SVGElement => Boolean(d),
+            );
+            targets.forEach((d, idx) => {
+              const anim = d.animate(
+                [
+                  { strokeDashoffset: 0, opacity: 0.5 },
+                  { strokeDashoffset: totalLength, opacity: 0 },
+                ],
+                { duration, easing: "ease-in", fill: "forwards" },
+              );
+              if (idx === 0) {
+                anim.onfinish = () => {
+                  removeDraftClone(key);
+                };
+              }
+              activeAnimsRef.current.push(anim);
+            });
+          }
+        } else {
+          removeDraftClone(key);
+        }
+
         continue;
       }
 
-      if (colorMode === "sync") continue;
+      removeDraftClone(key);
 
-      const cs = getComputedStyle(el);
-      const fillInfo = to16LevelGray(cs.fill);
-      const strokeInfo = to16LevelGray(cs.stroke);
+      // Ensure drawn element is visible
+      const saved = modifiedTimelineElsRef.current.get(el);
+      if (saved && el.style.display === "none") {
+        el.style.display = saved.display;
+      }
+
+      if (colorMode === "sync") continue;
       if (!fillInfo.isChromaticOrGradient && !strokeInfo.isChromaticOrGradient) continue;
 
       const doneRounds = completedRounds.get(key) ?? 0;
@@ -491,28 +788,30 @@ export function SvgCanvas({
         saveEl(el);
         if (fillInfo.isChromaticOrGradient) el.style.fill = fillInfo.gray;
         if (strokeInfo.isChromaticOrGradient) el.style.stroke = strokeInfo.gray;
+        removeBrushClone(key);
       } else if (
         totalRounds > 1 &&
         (staticRounds < totalRounds || isAnimatingThisColor) &&
-        el instanceof SVGGraphicsElement
+        bbox &&
+        bbox.width > 0 &&
+        bbox.height > 0
       ) {
-        let bbox: DOMRect | null = null;
-        try {
-          bbox = el.getBBox();
-        } catch {
-          bbox = null;
-        }
-        if (bbox && bbox.width > 0 && bbox.height > 0) {
-          saveEl(el);
+        saveEl(el);
+        if (fillInfo.isChromaticOrGradient) el.style.fill = fillInfo.gray;
+        if (strokeInfo.isChromaticOrGradient) el.style.stroke = strokeInfo.gray;
+
+        let cloneEntry = brushClonesRef.current.get(key);
+        if (!cloneEntry) {
           const clone = el.cloneNode(true) as SVGElement;
           clone.removeAttribute("id");
           clone.style.pointerEvents = "none";
-
-          if (fillInfo.isChromaticOrGradient) el.style.fill = fillInfo.gray;
-          if (strokeInfo.isChromaticOrGradient) el.style.stroke = strokeInfo.gray;
+          // Restore original color on the clone in case el was already tinted gray
+          const savedStyle = saveEl(el);
+          clone.style.fill = savedStyle.fill;
+          clone.style.stroke = savedStyle.stroke;
 
           const defs = ensureBrushDefs();
-          const maskId = `tl-brush-mask-${++maskCounter}`;
+          const maskId = `tl-brush-mask-${++brushMaskCounterRef.current}`;
           const maskEl = document.createElementNS("http://www.w3.org/2000/svg", "mask");
           maskEl.setAttribute("id", maskId);
           maskEl.setAttribute("maskUnits", "userSpaceOnUse");
@@ -522,109 +821,122 @@ export function SvgCanvas({
           maskEl.setAttribute("width", String(bbox.width + pad * 2));
           maskEl.setAttribute("height", String(bbox.height + pad * 2));
 
-          for (let r = 1; r <= staticRounds; r++) {
-            const plan = buildBrushRoundPlan(bbox, key, r, totalRounds);
-            appendBrushRoundToMask(maskEl, plan, false, 0, activeAnimsRef.current);
-          }
-
-          if (isAnimatingThisColor) {
-            const animRound = activeStep?.colorRound ?? doneRounds;
-            const duration = Math.max(60, stepMs * 0.92);
-            const plan = buildBrushRoundPlan(bbox, key, animRound, totalRounds);
-            appendBrushRoundToMask(maskEl, plan, true, duration, activeAnimsRef.current);
-          }
-
           defs.appendChild(maskEl);
           clone.setAttribute("mask", `url(#${maskId})`);
           el.parentElement?.insertBefore(clone, el.nextSibling);
           tempTimelineNodesRef.current.push(clone);
-        }
-      } else if (isAnimatingThisColor && totalRounds === 1) {
-        const duration = Math.max(40, stepMs * 0.9);
-        const hasGradient =
-          (fillInfo.isChromaticOrGradient && cs.fill.startsWith("url(")) ||
-          (strokeInfo.isChromaticOrGradient && cs.stroke.startsWith("url("));
 
-        if (hasGradient) {
-          activeAnimsRef.current.push(
-            el.animate(
-              cs.filter === "none"
-                ? [{ filter: "grayscale(1)" }, { filter: "grayscale(0)" }]
-                : [{ opacity: 0.4 }, { opacity: 1 }],
-              { duration, easing: "ease-out" },
-            ),
-          );
-        } else {
-          const from: Keyframe = {};
-          const to: Keyframe = {};
-          if (fillInfo.isChromaticOrGradient) {
-            from.fill = fillInfo.gray;
-            to.fill = cs.fill;
-          }
-          if (strokeInfo.isChromaticOrGradient) {
-            from.stroke = strokeInfo.gray;
-            to.stroke = cs.stroke;
-          }
-          if (Object.keys(from).length > 0) {
-            activeAnimsRef.current.push(
-              el.animate([from, to], { duration, easing: "ease-out" }),
+          cloneEntry = { clone, maskEl, renderedRounds: 0 };
+          brushClonesRef.current.set(key, cloneEntry);
+        }
+
+        for (let r = cloneEntry.renderedRounds + 1; r <= staticRounds; r++) {
+          const plan = buildBrushRoundPlan(bbox, key, r, totalRounds);
+          appendBrushRoundToMask(cloneEntry.maskEl, plan, false, 0, activeAnimsRef.current);
+          cloneEntry.renderedRounds = r;
+        }
+
+        if (isAnimatingThisColor) {
+          const animRound = activeStep?.colorRound ?? doneRounds;
+          if (animRound > cloneEntry.renderedRounds) {
+            const duration = Math.max(60, stepMs * 0.92);
+            const plan = buildBrushRoundPlan(bbox, key, animRound, totalRounds);
+            appendBrushRoundToMask(
+              cloneEntry.maskEl,
+              plan,
+              true,
+              duration,
+              activeAnimsRef.current,
             );
+            cloneEntry.renderedRounds = animRound;
+          }
+        }
+      } else {
+        // Fully colored (or single-round coloring)
+        removeBrushClone(key);
+        const savedStyle = modifiedTimelineElsRef.current.get(el);
+        if (savedStyle) {
+          el.style.fill = savedStyle.fill;
+          el.style.stroke = savedStyle.stroke;
+        }
+
+        if (isAnimatingThisColor && totalRounds === 1) {
+          const duration = Math.max(40, stepMs * 0.9);
+          const hasGradient =
+            (fillInfo.isChromaticOrGradient && csFill.startsWith("url(")) ||
+            (strokeInfo.isChromaticOrGradient && csStroke.startsWith("url("));
+
+          if (hasGradient) {
+            activeAnimsRef.current.push(
+              el.animate(
+                csFilter === "none"
+                  ? [{ filter: "grayscale(1)" }, { filter: "grayscale(0)" }]
+                  : [{ opacity: 0.4 }, { opacity: 1 }],
+                { duration, easing: "ease-out" },
+              ),
+            );
+          } else {
+            const from: Keyframe = {};
+            const to: Keyframe = {};
+            if (fillInfo.isChromaticOrGradient) {
+              from.fill = fillInfo.gray;
+              to.fill = csFill;
+            }
+            if (strokeInfo.isChromaticOrGradient) {
+              from.stroke = strokeInfo.gray;
+              to.stroke = csStroke;
+            }
+            if (Object.keys(from).length > 0) {
+              activeAnimsRef.current.push(
+                el.animate([from, to], { duration, easing: "ease-out" }),
+              );
+            }
           }
         }
       }
     }
 
-    if (isPlaying && activeStep && strokeAnim && activeStep.phase === "draw") {
-      const activeEl = resolvedEls.find((item) => item.key === activeKey)?.el;
-      if (activeEl instanceof SVGElement) {
-        const cs = getComputedStyle(activeEl);
+    if (isPlaying && activeStep && strokeAnim && activeStep.phase === "draw" && activeKey) {
+      const cached = timelineCacheRef.current.get(activeKey);
+      if (cached) {
+        const { el: activeEl, csStroke, csFill, totalLength: len } = cached;
         const duration = Math.max(40, stepMs * 0.9);
-        if (activeEl instanceof SVGGeometryElement) {
-          let len = 0;
-          try {
-            len = activeEl.getTotalLength();
-          } catch {
-            len = 0;
-          }
-          if (len > 0) {
-            const saved = saveEl(activeEl);
-            const hasStroke = cs.stroke && cs.stroke !== "none";
-            if (hasStroke) {
-              activeEl.style.strokeDasharray = `${len}`;
-              const anim = activeEl.animate(
-                [{ strokeDashoffset: len }, { strokeDashoffset: 0 }],
-                { duration, easing: "ease-out" },
-              );
-              anim.onfinish = () => {
-                activeEl.style.strokeDasharray = saved.strokeDasharray;
-              };
-              activeAnimsRef.current.push(anim);
-            } else {
-              const outlineColor =
-                cs.fill && cs.fill !== "none" && !cs.fill.startsWith("url(")
-                  ? cs.fill
-                  : "#888888";
-              activeEl.style.stroke = outlineColor;
-              activeEl.style.strokeWidth = "1.5";
-              activeEl.style.vectorEffect = "non-scaling-stroke";
-              activeEl.style.strokeDasharray = `${len}`;
-              const anim = activeEl.animate(
-                [
-                  { strokeDashoffset: len, fillOpacity: 0 },
-                  { strokeDashoffset: 0, fillOpacity: 0.25, offset: 0.75 },
-                  { strokeDashoffset: 0, fillOpacity: 1, offset: 1 },
-                ],
-                { duration, easing: "ease-out" },
-              );
-              anim.onfinish = () => {
-                activeEl.style.stroke = saved.stroke;
-                activeEl.style.strokeWidth = saved.strokeWidth;
-                activeEl.style.vectorEffect = saved.vectorEffect;
-                activeEl.style.strokeDasharray = saved.strokeDasharray;
-                activeEl.style.fillOpacity = saved.fillOpacity;
-              };
-              activeAnimsRef.current.push(anim);
-            }
+        if (len > 0) {
+          const saved = saveEl(activeEl);
+          const hasStroke = csStroke && csStroke !== "none";
+          if (hasStroke) {
+            activeEl.style.strokeDasharray = `${len}`;
+            const anim = activeEl.animate(
+              [{ strokeDashoffset: len }, { strokeDashoffset: 0 }],
+              { duration, easing: "ease-out" },
+            );
+            anim.onfinish = () => {
+              activeEl.style.strokeDasharray = saved.strokeDasharray;
+            };
+            activeAnimsRef.current.push(anim);
+          } else {
+            const outlineColor =
+              csFill && csFill !== "none" && !csFill.startsWith("url(") ? csFill : "#888888";
+            activeEl.style.stroke = outlineColor;
+            activeEl.style.strokeWidth = "1.5";
+            activeEl.style.vectorEffect = "non-scaling-stroke";
+            activeEl.style.strokeDasharray = `${len}`;
+            const anim = activeEl.animate(
+              [
+                { strokeDashoffset: len, fillOpacity: 0 },
+                { strokeDashoffset: 0, fillOpacity: 0.25, offset: 0.75 },
+                { strokeDashoffset: 0, fillOpacity: 1, offset: 1 },
+              ],
+              { duration, easing: "ease-out" },
+            );
+            anim.onfinish = () => {
+              activeEl.style.stroke = saved.stroke;
+              activeEl.style.strokeWidth = saved.strokeWidth;
+              activeEl.style.vectorEffect = saved.vectorEffect;
+              activeEl.style.strokeDasharray = saved.strokeDasharray;
+              activeEl.style.fillOpacity = saved.fillOpacity;
+            };
+            activeAnimsRef.current.push(anim);
           }
         } else {
           activeAnimsRef.current.push(
@@ -637,8 +949,11 @@ export function SvgCanvas({
       }
     }
 
-    return () => {
-      restoreTimelineEls();
+    prevTimelineRenderRef.current = {
+      active: true,
+      svgContent,
+      colorMode,
+      currentStep: limit,
     };
   }, [svgContent, timelineState]);
 
@@ -796,7 +1111,11 @@ export function SvgCanvas({
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           transformOrigin: "center center",
         }}
-        className="bg-transparent shadow-2xl ring-1 ring-white/10"
+        className={`shadow-2xl ring-1 transition-colors duration-300 ${
+          theme === "dark" && isDarkSvg
+            ? "checkerboard-adaptive-light ring-white/25"
+            : "bg-transparent ring-white/10"
+        }`}
       />
 
       {selectionBox && (
