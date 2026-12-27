@@ -1,7 +1,3 @@
-import { optimize } from "svgo/browser";
-
-import { splitPathData } from "./pathSplit";
-
 export interface SvgNodeInfo {
   path: number[];
   tag: string;
@@ -127,12 +123,16 @@ function findElementByPath(root: Element, path: number[]): Element | null {
   return current;
 }
 
-export function getNodeByPath(svgContent: string, path: number[]): SvgNodeInfo | null {
-  const parsed = parseDocument(svgContent);
-  if ("error" in parsed) return null;
-  const el = findElementByPath(parsed.svg, path);
-  if (!el) return null;
-  return elementToNodeInfo(el, path);
+export function findNodeInTree(root: SvgNodeInfo | null, path: number[]): SvgNodeInfo | null {
+  if (!root) return null;
+  let current: SvgNodeInfo = root;
+  for (let depth = 0; depth < path.length; depth++) {
+    const targetIdx = path[depth];
+    const next = current.children.find((child) => child.path[depth] === targetIdx);
+    if (!next) return null;
+    current = next;
+  }
+  return current;
 }
 
 export function updateSvgNodeAttribute(
@@ -641,18 +641,16 @@ export function isSvgIdDuplicate(svgContent: string, path: number[], nextId: str
   return false;
 }
 
-export function splitSvgPathNode(svgContent: string, path: number[], count: 2 | 3): string | null {
-  if (path.length === 0) return null;
+export function replaceSvgPathNodeWithParts(
+  svgContent: string,
+  path: number[],
+  parts: string[],
+): string | null {
+  if (path.length === 0 || parts.length < 2) return null;
   const parsed = parseDocument(svgContent);
   if ("error" in parsed) return null;
   const el = findElementByPath(parsed.svg, path);
   if (!el || !el.parentElement || el.tagName.toLowerCase() !== "path") return null;
-
-  const d = el.getAttribute("d");
-  if (!d) return null;
-
-  const parts = splitPathData(d, count);
-  if (!parts || parts.length < 2) return null;
 
   const origId = el.getAttribute("id");
   const parent = el.parentElement;
@@ -668,19 +666,6 @@ export function splitSvgPathNode(svgContent: string, path: number[], count: 2 | 
 
   parent.removeChild(el);
   return new XMLSerializer().serializeToString(parsed.doc);
-}
-
-export function optimizeSvgContent(svgContent: string): {
-  data: string;
-  originalBytes: number;
-  optimizedBytes: number;
-} {
-  const originalBytes = new Blob([svgContent]).size;
-  const result = optimize(svgContent, {
-    multipass: true,
-  });
-  const optimizedBytes = new Blob([result.data]).size;
-  return { data: result.data, originalBytes, optimizedBytes };
 }
 
 export function isSupportedSvgFileName(name: string): boolean {

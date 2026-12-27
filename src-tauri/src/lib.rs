@@ -1,5 +1,7 @@
 pub mod cli;
 pub mod export;
+pub mod optimize;
+pub mod path_split;
 
 use export::{
     read_svg_or_svgz, render_svg_to_file, write_svg_or_svgz, ExportFormat, ExportOptions,
@@ -87,6 +89,23 @@ async fn export_svg(
     .map_err(|e| format!("Export task panicked: {e}"))?
 }
 
+#[tauri::command]
+async fn split_svg_path_data(d: String, count: u8) -> Result<Option<Vec<String>>, String> {
+    if count != 2 && count != 3 {
+        return Err(format!("Unsupported split count '{count}'. Expected 2 or 3."));
+    }
+    tauri::async_runtime::spawn_blocking(move || path_split::split_path_data(&d, count))
+        .await
+        .map_err(|e| format!("Path split task panicked: {e}"))
+}
+
+#[tauri::command]
+async fn optimize_svg(svg_content: String) -> Result<optimize::OptimizeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || optimize::optimize_svg(&svg_content))
+        .await
+        .map_err(|e| format!("Optimize task panicked: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let startup_files = extract_svg_paths(std::env::args());
@@ -103,13 +122,14 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_initial_files,
             read_svg_file,
             write_svg_file,
-            export_svg
+            export_svg,
+            split_svg_path_data,
+            optimize_svg
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

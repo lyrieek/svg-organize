@@ -1,6 +1,8 @@
 use crate::export::{
-    inspect_svg, read_svg_or_svgz, render_svg_to_file, ExportFormat, ExportOptions,
+    inspect_svg, read_svg_or_svgz, render_svg_to_file, write_svg_or_svgz, ExportFormat,
+    ExportOptions,
 };
+use crate::optimize::optimize_svg;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -79,6 +81,16 @@ enum Commands {
         /// Input SVG file
         input: PathBuf,
     },
+    /// Optimize one or more SVG/SVGZ files
+    Optimize {
+        /// Input SVG/SVGZ file(s)
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+
+        /// Output file path (single input) or output directory (multiple inputs). Overwrites in-place if omitted.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
 }
 
 #[cfg(target_os = "windows")]
@@ -99,7 +111,7 @@ fn should_run_cli(args: &[String]) -> bool {
     args.iter().skip(1).any(|arg| {
         matches!(
             arg.as_str(),
-            "export" | "info" | "help" | "--help" | "-h" | "--version" | "-V"
+            "export" | "info" | "optimize" | "help" | "--help" | "-h" | "--version" | "-V"
         )
     })
 }
@@ -238,6 +250,68 @@ pub fn try_run_cli() -> Option<i32> {
                     Some(1)
                 }
             }
+        }
+        Commands::Optimize { inputs, output } => {
+            let multiple = inputs.len() > 1;
+            for input in &inputs {
+                let out_path = match output.as_deref() {
+                    Some(out) if multiple || out.is_dir() => {
+                        let name = input
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("output.svg");
+                        out.join(name)
+                    }
+                    Some(out) => out.to_path_buf(),
+                    None => input.clone(),
+                };
+
+                let svg_data = match read_svg_or_svgz(input) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Some(1);
+                    }
+                };
+
+                let res = match optimize_svg(&svg_data) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("Error optimizing '{}': {e}", input.display());
+                        return Some(1);
+                    }
+                };
+
+                if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    if let Err(e) = std::fs::create_dir_all(parent) {
+                        eprintln!("Failed to create output directory: {e}");
+                        return Some(1);
+                    }
+                }
+
+                if let Err(e) = write_svg_or_svgz(&out_path, &res.data) {
+                    eprintln!("{e}");
+                    return Some(1);
+                }
+
+                let saved_pct = if res.original_bytes > 0 {
+                    ((res.original_bytes as f64 - res.optimized_bytes as f64)
+                        / res.original_bytes as f64
+                        * 100.0)
+                        .round() as i64
+                } else {
+                    0
+                };
+                println!(
+                    "Optimized {} -> {} ({} B -> {} B, {}%)",
+                    input.display(),
+                    out_path.display(),
+                    res.original_bytes,
+                    res.optimized_bytes,
+                    saved_pct
+                );
+            }
+            Some(0)
         }
     }
 }

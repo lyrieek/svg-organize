@@ -36,16 +36,15 @@ import {
   createSvgBackgroundRect,
   createSvgChildElement,
   deleteSvgNode,
-  getNodeByPath,
+  findNodeInTree,
   isSupportedSvgFileName,
   isSvgIdDuplicate,
   mergeSvgGroupWithChild,
   mergeSvgGroupWithParent,
   moveSvgNodeUp,
-  optimizeSvgContent,
   parseSvgTree,
   readBrowserSvgFile,
-  splitSvgPathNode,
+  replaceSvgPathNodeWithParts,
   toggleSvgNodeVisibility,
   updateSvgNodeAttribute,
   updateSvgNodeTextContent,
@@ -265,8 +264,8 @@ export function App() {
 
   const selectedNode = useMemo(() => {
     if (!activeTab.selectedPath) return null;
-    return getNodeByPath(activeTab.content, activeTab.selectedPath);
-  }, [activeTab.content, activeTab.selectedPath]);
+    return findNodeInTree(parsed.root, activeTab.selectedPath);
+  }, [parsed.root, activeTab.selectedPath]);
 
   const flashStatus = useCallback(
     (msg: string) => {
@@ -478,10 +477,18 @@ export function App() {
     flashStatus(`${t(lang, "savedFile")} ${activeTab.name}`);
   }, [activeTab, handleSaveAs, markSaved, flashStatus, lang]);
 
-  const handleOptimize = useCallback(() => {
+  const handleOptimize = useCallback(async () => {
+    const tabId = activeTab.id;
+    const snapshot = activeTab.content;
     try {
-      const res = optimizeSvgContent(activeTab.content);
-      updateContent(activeTab.id, res.data);
+      const res = await invoke<{
+        data: string;
+        originalBytes: number;
+        optimizedBytes: number;
+      }>("optimize_svg", { svgContent: snapshot });
+      const currentTab = useEditorStore.getState().tabs.find((item) => item.id === tabId);
+      if (!currentTab || currentTab.content !== snapshot) return;
+      updateContent(tabId, res.data);
       const savedPct =
         res.originalBytes > 0
           ? Math.round(((res.originalBytes - res.optimizedBytes) / res.originalBytes) * 100)
@@ -492,7 +499,7 @@ export function App() {
     } catch (err) {
       flashStatus(`Optimize failed: ${err}`);
     }
-  }, [activeTab, updateContent, flashStatus, lang]);
+  }, [activeTab.id, activeTab.content, updateContent, flashStatus, lang]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -629,7 +636,12 @@ export function App() {
             <Film className="h-3.5 w-3.5" />
             {t(lang, "timeline")}
           </Button>
-          <Button size="sm" variant="secondary" onPress={handleOptimize} className="text-[13px]">
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={() => void handleOptimize()}
+            className="text-[13px]"
+          >
             <Sparkles className="h-3.5 w-3.5" />
             {t(lang, "optimize")}
           </Button>
@@ -806,11 +818,30 @@ export function App() {
                 if (updated) updateContent(activeTab.id, updated);
               }}
               onSplitPath={(path, count) => {
-                const updated = splitSvgPathNode(activeTab.content, path, count);
-                if (updated) {
-                  updateContent(activeTab.id, updated);
-                  setSelectedPath(activeTab.id, path);
-                }
+                const targetNode = findNodeInTree(parsed.root, path);
+                const d = targetNode?.tag === "path" ? targetNode.attributes.d : undefined;
+                if (!d) return;
+
+                const tabId = activeTab.id;
+                const snapshot = activeTab.content;
+                void (async () => {
+                  try {
+                    const parts = await invoke<string[] | null>("split_svg_path_data", {
+                      d,
+                      count,
+                    });
+                    if (!parts || parts.length < 2) return;
+                    const currentTab = useEditorStore.getState().tabs.find((item) => item.id === tabId);
+                    if (!currentTab || currentTab.content !== snapshot) return;
+                    const updated = replaceSvgPathNodeWithParts(snapshot, path, parts);
+                    if (updated) {
+                      updateContent(tabId, updated);
+                      setSelectedPath(tabId, path);
+                    }
+                  } catch (err) {
+                    flashStatus(`Split path failed: ${err}`);
+                  }
+                })();
               }}
               onMoveUp={(path) => {
                 const res = moveSvgNodeUp(activeTab.content, path);
