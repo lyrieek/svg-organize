@@ -1,8 +1,22 @@
 import { Button, Checkbox, Input, Slider, Tooltip } from "@heroui/react";
-import { AlertTriangle, Pause, Play, RotateCcw, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  Download,
+  Pause,
+  Play,
+  RotateCcw,
+  Video,
+  X,
+} from "lucide-react";
 
 import { Lang, t } from "../i18n";
-import { MAX_TIMELINE_NODES, TimelineColorMode, TimelineStep } from "../utils/timeline";
+import {
+  MAX_TIMELINE_NODES,
+  TimelineColorMode,
+  TimelineOrderMode,
+  TimelineStep,
+} from "../utils/timeline";
 
 interface TimelineBarProps {
   lang: Lang;
@@ -10,12 +24,14 @@ interface TimelineBarProps {
   steps: TimelineStep[];
   currentStep: number;
   isPlaying: boolean;
+  isRecording: boolean;
   stepMs: number;
   isCustomStepMs: boolean;
   strokeAnim: boolean;
   sketchRetry: boolean;
   lengthWeighted: boolean;
   colorMode: TimelineColorMode;
+  orderMode: TimelineOrderMode;
   onTogglePlay: () => void;
   onReplay: () => void;
   onStepChange: (step: number) => void;
@@ -25,6 +41,10 @@ interface TimelineBarProps {
   onSketchRetryChange: (val: boolean) => void;
   onLengthWeightedChange: (val: boolean) => void;
   onColorModeChange: (mode: TimelineColorMode) => void;
+  onOrderModeChange: (mode: TimelineOrderMode) => void;
+  onApplyOrderToDom: () => void;
+  onExportAnimatedSvg: () => void;
+  onRecordWebm: () => void;
   onClose: () => void;
 }
 
@@ -34,12 +54,14 @@ export function TimelineBar({
   steps,
   currentStep,
   isPlaying,
+  isRecording,
   stepMs,
   isCustomStepMs,
   strokeAnim,
   sketchRetry,
   lengthWeighted,
   colorMode,
+  orderMode,
   onTogglePlay,
   onReplay,
   onStepChange,
@@ -49,6 +71,10 @@ export function TimelineBar({
   onSketchRetryChange,
   onLengthWeightedChange,
   onColorModeChange,
+  onOrderModeChange,
+  onApplyOrderToDom,
+  onExportAnimatedSvg,
+  onRecordWebm,
   onClose,
 }: TimelineBarProps) {
   const isOverLimit = totalNodes > MAX_TIMELINE_NODES;
@@ -80,13 +106,22 @@ export function TimelineBar({
     { key: "post", label: t(lang, "timelineColorPost"), tip: t(lang, "timelineColorPostTip") },
   ];
 
+  const orderModes: Array<{ key: TimelineOrderMode; label: string }> = [
+    { key: "dom", label: t(lang, "timelineOrderDom") },
+    { key: "area-desc", label: t(lang, "timelineOrderArea") },
+    { key: "top-down", label: t(lang, "timelineOrderTopDown") },
+    { key: "left-right", label: t(lang, "timelineOrderLeftRight") },
+    { key: "strokes-first", label: t(lang, "timelineOrderStrokes") },
+    { key: "by-color", label: t(lang, "timelineOrderColor") },
+  ];
+
   const activeModeIndex = colorModes.findIndex((m) => m.key === colorMode);
 
   return (
     <div className="flex shrink-0 flex-col gap-2 border-t border-border bg-surface/60 px-3 py-2">
       {/* Row 1: Settings */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3">
           {/* Step Duration */}
           <Tooltip delay={300}>
             <Tooltip.Trigger>
@@ -205,7 +240,7 @@ export function TimelineBar({
                       role="radio"
                       aria-checked={selected}
                       onClick={() => onColorModeChange(mode.key)}
-                      className={`relative z-10 cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      className={`relative z-10 cursor-pointer rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
                         selected ? "text-accent-foreground" : "text-muted hover:text-foreground"
                       }`}
                     >
@@ -219,25 +254,82 @@ export function TimelineBar({
               );
             })}
           </div>
+
+          {/* Draw Order Selector */}
+          <div className="flex items-center gap-1">
+            <ArrowDownUp className="h-3.5 w-3.5 text-muted" />
+            <select
+              value={orderMode}
+              onChange={(e) => onOrderModeChange(e.target.value as TimelineOrderMode)}
+              aria-label={t(lang, "timelineOrder")}
+              className="h-7 rounded-md border border-border bg-background px-1.5 text-xs text-foreground focus:border-accent focus:outline-none"
+            >
+              {orderModes.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            {orderMode !== "dom" && (
+              <Tooltip delay={300}>
+                <Tooltip.Trigger>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={onApplyOrderToDom}
+                    className="h-7 px-2 text-xs"
+                  >
+                    {t(lang, "timelineApplyOrder")}
+                  </Button>
+                </Tooltip.Trigger>
+                <Tooltip.Content className="max-w-64 px-2 py-1 text-xs">
+                  {t(lang, "timelineApplyOrderTip")}
+                </Tooltip.Content>
+              </Tooltip>
+            )}
+          </div>
         </div>
 
-        <Tooltip delay={300}>
-          <Tooltip.Trigger>
-            <Button
-              size="sm"
-              variant="ghost"
-              isIconOnly
-              onPress={onClose}
-              aria-label={t(lang, "timelineClose")}
-              className="h-7 w-7 min-w-7 shrink-0 text-muted hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </Button>
-          </Tooltip.Trigger>
-          <Tooltip.Content className="px-2 py-1 text-xs">
-            {t(lang, "timelineClose")}
-          </Tooltip.Content>
-        </Tooltip>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="secondary"
+            isDisabled={disabled || isRecording}
+            onPress={onExportAnimatedSvg}
+            className="h-7 px-2 text-xs"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {t(lang, "timelineExportSvg")}
+          </Button>
+          <Button
+            size="sm"
+            variant={isRecording ? "danger" : "secondary"}
+            isDisabled={disabled}
+            onPress={onRecordWebm}
+            className="h-7 px-2 text-xs"
+          >
+            <Video className="h-3.5 w-3.5" />
+            {isRecording ? t(lang, "timelineRecording") : t(lang, "timelineExportWebm")}
+          </Button>
+
+          <Tooltip delay={300}>
+            <Tooltip.Trigger>
+              <Button
+                size="sm"
+                variant="ghost"
+                isIconOnly
+                onPress={onClose}
+                aria-label={t(lang, "timelineClose")}
+                className="h-7 w-7 min-w-7 shrink-0 text-muted hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </Tooltip.Trigger>
+            <Tooltip.Content className="px-2 py-1 text-xs">
+              {t(lang, "timelineClose")}
+            </Tooltip.Content>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Row 2: Play, Replay, Scrubber */}

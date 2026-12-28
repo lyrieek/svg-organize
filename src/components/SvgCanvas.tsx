@@ -1,9 +1,25 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { Lang, t } from "../i18n";
 import { appendBrushRoundToMask, buildBrushRoundPlan } from "../utils/brushMask";
 import { detectHighDarknessSvg } from "../utils/svgDarkness";
-import { pathKey, TimelineColorMode, TimelineStep, to16LevelGray } from "../utils/timeline";
+import {
+  NodeBoxInfo,
+  pathKey,
+  TimelineColorMode,
+  TimelineStep,
+  to16LevelGray,
+} from "../utils/timeline";
+
+export type CanvasBgMode = "auto" | "light" | "dark" | "gray";
 
 export interface TimelineCanvasState {
   active: boolean;
@@ -16,13 +32,24 @@ export interface TimelineCanvasState {
   stepMs: number;
 }
 
+export interface SvgCanvasHandle {
+  getContentBBox: () => { x: number; y: number; width: number; height: number } | null;
+  getElementCenter: (path: number[]) => { cx: number; cy: number } | null;
+  getNodeBBoxes: (paths: number[][]) => Map<string, NodeBoxInfo>;
+  fitToViewport: () => void;
+  serializeLiveSvg: () => { markup: string; width: number; height: number } | null;
+}
+
 interface SvgCanvasProps {
   svgContent: string;
   theme: "dark" | "light";
   lang: Lang;
   zoom: number;
   pan: { x: number; y: number };
+  wireframe?: boolean;
+  canvasBg?: CanvasBgMode;
   selectedPath: number[] | null;
+  highlightedPaths?: number[][];
   timelineState?: TimelineCanvasState;
   onChromaticRoundsChange?: (rounds: Map<string, number>) => void;
   onDraftKeysChange?: (keys: Set<string>) => void;
@@ -109,7 +136,7 @@ function computeDraftTransform(
   const angle = draftIndex === 1 ? baseAngle : baseAngle + spread;
   const dx = Math.round(Math.cos(angle) * mag * 100) / 100;
   const dy = Math.round(Math.sin(angle) * mag * 100) / 100;
-  const deg = Math.round(((hashSeedUnit(`${key}#rot${draftIndex}`) - 0.5) * 6) * 100) / 100;
+  const deg = Math.round((hashSeedUnit(`${key}#rot${draftIndex}`) - 0.5) * 6 * 100) / 100;
 
   if (bbox && bbox.width > 0 && bbox.height > 0 && Math.abs(deg) > 0.2) {
     const cx = Math.round((bbox.x + bbox.width * 0.5) * 100) / 100;
@@ -192,21 +219,27 @@ function getFallbackBoxSize(svgContent: string): { width?: number; height?: numb
   };
 }
 
-export function SvgCanvas({
-  svgContent,
-  theme,
-  lang,
-  zoom,
-  pan,
-  selectedPath,
-  timelineState,
-  onChromaticRoundsChange,
-  onDraftKeysChange,
-  onZoomChange,
-  onPanChange,
-  onSelectPath,
-  onMoveElement,
-}: SvgCanvasProps) {
+export const SvgCanvas = forwardRef<SvgCanvasHandle, SvgCanvasProps>(function SvgCanvas(
+  {
+    svgContent,
+    theme,
+    lang,
+    zoom,
+    pan,
+    wireframe = false,
+    canvasBg = "auto",
+    selectedPath,
+    highlightedPaths,
+    timelineState,
+    onChromaticRoundsChange,
+    onDraftKeysChange,
+    onZoomChange,
+    onPanChange,
+    onSelectPath,
+    onMoveElement,
+  },
+  ref,
+) {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgHostRef = useRef<HTMLDivElement>(null);
   const shadowStyleRef = useRef<HTMLStyleElement | null>(null);
@@ -214,6 +247,8 @@ export function SvgCanvas({
   const fallbackSize = useMemo(() => getFallbackBoxSize(svgContent), [svgContent]);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
+  const panRef = useRef(pan);
+  panRef.current = pan;
   const [isPanning, setIsPanning] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
   const [isDarkSvg, setIsDarkSvg] = useState(false);
@@ -240,10 +275,94 @@ export function SvgCanvas({
     width: number;
     height: number;
   } | null>(null);
+  const [highlightBoxes, setHighlightBoxes] = useState<
+    Array<{ left: number; top: number; width: number; height: number }>
+  >([]);
 
   const getSvgElement = (): SVGSVGElement | null => {
     return shadowContentRef.current?.querySelector("svg") ?? null;
   };
+
+  useImperativeHandle(ref, () => ({
+    getContentBBox: () => {
+      const svgEl = getSvgElement();
+      if (!svgEl) return null;
+      try {
+        const b = svgEl.getBBox();
+        if (b.width > 0 && b.height > 0) {
+          return { x: b.x, y: b.y, width: b.width, height: b.height };
+        }
+      } catch {
+        // ignore
+      }
+      return null;
+    },
+    getElementCenter: (path: number[]) => {
+      const svgEl = getSvgElement();
+      if (!svgEl) return null;
+      const target = findElementByPath(svgEl, path);
+      if (!(target instanceof SVGGraphicsElement)) return null;
+      try {
+        const b = target.getBBox();
+        return { cx: b.x + b.width / 2, cy: b.y + b.height / 2 };
+      } catch {
+        return null;
+      }
+    },
+    getNodeBBoxes: (paths: number[][]) => {
+      const map = new Map<string, NodeBoxInfo>();
+      const svgEl = getSvgElement();
+      if (!svgEl) return map;
+      for (const p of paths) {
+        const el = findElementByPath(svgEl, p);
+        if (el instanceof SVGGraphicsElement) {
+          try {
+            const b = el.getBBox();
+            map.set(pathKey(p), { x: b.x, y: b.y, width: b.width, height: b.height });
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return map;
+    },
+    fitToViewport: () => {
+      const container = containerRef.current;
+      const host = svgHostRef.current;
+      if (!container || !host) return;
+      const cRect = container.getBoundingClientRect();
+      const naturalW = host.offsetWidth || fallbackSize.width || 300;
+      const naturalH = host.offsetHeight || fallbackSize.height || 300;
+      if (naturalW <= 0 || naturalH <= 0) return;
+      const pad = 48;
+      const scale = Math.min((cRect.width - pad) / naturalW, (cRect.height - pad) / naturalH);
+      onZoomChange(Math.min(16, Math.max(0.1, Number(scale.toFixed(3)))));
+      onPanChange({ x: 0, y: 0 });
+    },
+    serializeLiveSvg: () => {
+      const svgEl = getSvgElement();
+      if (!svgEl) return null;
+      const rect = svgEl.getBoundingClientRect();
+      const vb = svgEl.viewBox?.baseVal;
+      const width = Math.round(
+        vb && vb.width > 0 ? vb.width : rect.width / Math.max(0.1, zoomRef.current) || 512,
+      );
+      const height = Math.round(
+        vb && vb.height > 0 ? vb.height : rect.height / Math.max(0.1, zoomRef.current) || 512,
+      );
+      const clone = svgEl.cloneNode(true) as SVGSVGElement;
+      if (!clone.getAttribute("xmlns")) {
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      }
+      clone.setAttribute("width", String(width));
+      clone.setAttribute("height", String(height));
+      return {
+        markup: new XMLSerializer().serializeToString(clone),
+        width: Math.max(1, width),
+        height: Math.max(1, height),
+      };
+    },
+  }));
 
   useLayoutEffect(() => {
     const host = svgHostRef.current;
@@ -257,10 +376,13 @@ export function SvgCanvas({
       shadowStyleRef.current = styleEl;
     }
     const fillBox = fallbackSize.width || fallbackSize.height;
+    const wireframeCss = wireframe
+      ? "svg *{fill:none !important;stroke:#38bdf8 !important;stroke-width:1px !important;vector-effect:non-scaling-stroke !important;}"
+      : "";
     styleEl.textContent = `:host{display:block;}svg{display:block;max-width:none;${
       fillBox ? "width:100%;height:100%;" : ""
-    }}`;
-  }, [fallbackSize]);
+    }}${wireframeCss}`;
+  }, [fallbackSize, wireframe]);
 
   useLayoutEffect(() => {
     const host = svgHostRef.current;
@@ -678,8 +800,7 @@ export function SvgCanvas({
         removeBrushClone(key);
 
         const draftsDrawn = draftsDrawnMap.get(key) ?? 0;
-        const isErasingThis =
-          isPlaying && activeStep?.phase === "erase_draft" && activeKey === key;
+        const isErasingThis = isPlaying && activeStep?.phase === "erase_draft" && activeKey === key;
         const draftsErased = draftsErasedSet.has(key);
 
         if (draftsDrawn > 0 && (!draftsErased || isErasingThis) && totalLength > 0) {
@@ -718,7 +839,12 @@ export function SvgCanvas({
 
           if (draftsDrawn >= 1 && !draftEntry.draft1) {
             draftEntry.draft1 = buildDraftEl(1);
-            if (isPlaying && activeStep?.phase === "draw_draft" && activeKey === key && activeStep.draftIndex === 1) {
+            if (
+              isPlaying &&
+              activeStep?.phase === "draw_draft" &&
+              activeKey === key &&
+              activeStep.draftIndex === 1
+            ) {
               const duration = Math.max(35, stepMs * 0.9);
               const anim = draftEntry.draft1.animate(
                 [{ strokeDashoffset: totalLength }, { strokeDashoffset: 0 }],
@@ -730,7 +856,12 @@ export function SvgCanvas({
 
           if (draftsDrawn >= 2 && !draftEntry.draft2) {
             draftEntry.draft2 = buildDraftEl(2);
-            if (isPlaying && activeStep?.phase === "draw_draft" && activeKey === key && activeStep.draftIndex === 2) {
+            if (
+              isPlaying &&
+              activeStep?.phase === "draw_draft" &&
+              activeKey === key &&
+              activeStep.draftIndex === 2
+            ) {
               const duration = Math.max(35, stepMs * 0.9);
               const anim = draftEntry.draft2.animate(
                 [{ strokeDashoffset: totalLength }, { strokeDashoffset: 0 }],
@@ -742,8 +873,8 @@ export function SvgCanvas({
 
           if (isErasingThis) {
             const duration = Math.max(35, stepMs * 0.9);
-            const targets = [draftEntry.draft1, draftEntry.draft2].filter(
-              (d): d is SVGElement => Boolean(d),
+            const targets = [draftEntry.draft1, draftEntry.draft2].filter((d): d is SVGElement =>
+              Boolean(d),
             );
             targets.forEach((d, idx) => {
               const anim = d.animate(
@@ -841,13 +972,7 @@ export function SvgCanvas({
           if (animRound > cloneEntry.renderedRounds) {
             const duration = Math.max(60, stepMs * 0.92);
             const plan = buildBrushRoundPlan(bbox, key, animRound, totalRounds);
-            appendBrushRoundToMask(
-              cloneEntry.maskEl,
-              plan,
-              true,
-              duration,
-              activeAnimsRef.current,
-            );
+            appendBrushRoundToMask(cloneEntry.maskEl, plan, true, duration, activeAnimsRef.current);
             cloneEntry.renderedRounds = animRound;
           }
         }
@@ -887,9 +1012,7 @@ export function SvgCanvas({
               to.stroke = csStroke;
             }
             if (Object.keys(from).length > 0) {
-              activeAnimsRef.current.push(
-                el.animate([from, to], { duration, easing: "ease-out" }),
-              );
+              activeAnimsRef.current.push(el.animate([from, to], { duration, easing: "ease-out" }));
             }
           }
         }
@@ -906,10 +1029,10 @@ export function SvgCanvas({
           const hasStroke = csStroke && csStroke !== "none";
           if (hasStroke) {
             activeEl.style.strokeDasharray = `${len}`;
-            const anim = activeEl.animate(
-              [{ strokeDashoffset: len }, { strokeDashoffset: 0 }],
-              { duration, easing: "ease-out" },
-            );
+            const anim = activeEl.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], {
+              duration,
+              easing: "ease-out",
+            });
             anim.onfinish = () => {
               activeEl.style.strokeDasharray = saved.strokeDasharray;
             };
@@ -963,12 +1086,50 @@ export function SvgCanvas({
 
   useEffect(() => {
     const container = containerRef.current;
+    const svgEl = getSvgElement();
+    if (!container || !svgEl || !highlightedPaths || highlightedPaths.length === 0) {
+      setHighlightBoxes([]);
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const boxes: Array<{ left: number; top: number; width: number; height: number }> = [];
+    for (const path of highlightedPaths.slice(0, 120)) {
+      const target = findElementByPath(svgEl, path);
+      if (!target) continue;
+      const rect = target.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      boxes.push({
+        left: rect.left - containerRect.left,
+        top: rect.top - containerRect.top,
+        width: rect.width,
+        height: rect.height,
+      });
+    }
+    setHighlightBoxes(boxes);
+  }, [svgContent, highlightedPaths, zoom, pan]);
+
+  useEffect(() => {
+    const container = containerRef.current;
     if (!container) return;
 
     const handleNativeWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      onZoomChange(zoomRef.current * factor);
+      const oldZoom = zoomRef.current;
+      const nextZoom = Math.min(16, Math.max(0.1, oldZoom * factor));
+      if (nextZoom === oldZoom) return;
+
+      // Cursor-anchored zoom: keep the canvas point under the pointer stationary
+      const rect = container.getBoundingClientRect();
+      const pointerX = e.clientX - rect.left - rect.width / 2;
+      const pointerY = e.clientY - rect.top - rect.height / 2;
+      const ratio = nextZoom / oldZoom;
+      const curPan = panRef.current;
+      onPanChange({
+        x: pointerX - (pointerX - curPan.x) * ratio,
+        y: pointerY - (pointerY - curPan.y) * ratio,
+      });
+      onZoomChange(nextZoom);
     };
 
     const handleWindowCtrlWheel = (e: WheelEvent) => {
@@ -983,7 +1144,7 @@ export function SvgCanvas({
       container.removeEventListener("wheel", handleNativeWheel);
       window.removeEventListener("wheel", handleWindowCtrlWheel);
     };
-  }, [onZoomChange]);
+  }, [onZoomChange, onPanChange]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button === 1 || (e.button === 0 && spacePressed)) {
@@ -1092,6 +1253,17 @@ export function SvgCanvas({
         ? "cursor-move"
         : "cursor-default";
 
+  const containerBgClass =
+    canvasBg === "light"
+      ? "bg-white"
+      : canvasBg === "dark"
+        ? "bg-zinc-950"
+        : canvasBg === "gray"
+          ? "bg-zinc-500"
+          : theme === "dark"
+            ? "checkerboard-dark"
+            : "checkerboard-light";
+
   return (
     <div
       ref={containerRef}
@@ -1099,9 +1271,7 @@ export function SvgCanvas({
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
-      className={`relative flex h-full w-full items-center justify-center overflow-hidden select-none ${
-        theme === "dark" ? "checkerboard-dark" : "checkerboard-light"
-      } ${cursorClass}`}
+      className={`relative flex h-full w-full items-center justify-center overflow-hidden select-none ${containerBgClass} ${cursorClass}`}
     >
       <div
         ref={svgHostRef}
@@ -1112,11 +1282,24 @@ export function SvgCanvas({
           transformOrigin: "center center",
         }}
         className={`shadow-2xl ring-1 transition-colors duration-300 ${
-          theme === "dark" && isDarkSvg
+          canvasBg === "auto" && theme === "dark" && isDarkSvg
             ? "checkerboard-adaptive-light ring-white/25"
             : "bg-transparent ring-white/10"
         }`}
       />
+
+      {highlightBoxes.map((box, idx) => (
+        <div
+          key={idx}
+          style={{
+            left: box.left,
+            top: box.top,
+            width: box.width,
+            height: box.height,
+          }}
+          className="pointer-events-none absolute border border-amber-400 bg-amber-400/15"
+        />
+      ))}
 
       {selectionBox && (
         <>
@@ -1211,4 +1394,4 @@ export function SvgCanvas({
       </div>
     </div>
   );
-}
+});

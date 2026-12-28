@@ -11,6 +11,7 @@ export interface SvgTab {
   history: string[];
   historyIndex: number;
   selectedPath: number[] | null;
+  selectedPaths: number[][];
 }
 
 const DEFAULT_SAMPLE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
@@ -40,6 +41,7 @@ function createTab(filePath: string | null, content: string, customName?: string
     history: [content],
     historyIndex: 0,
     selectedPath: null,
+    selectedPaths: [],
   };
 }
 
@@ -52,6 +54,7 @@ interface EditorState {
   zoom: number;
   pan: { x: number; y: number };
   statusMessage: string | null;
+  highlightedPaths: number[][];
 
   openTab: (filePath: string | null, content: string, customName?: string) => void;
   closeTab: (id: string) => void;
@@ -61,6 +64,8 @@ interface EditorState {
   undo: (id: string) => void;
   redo: (id: string) => void;
   setSelectedPath: (id: string, path: number[] | null) => void;
+  setSelectedPaths: (id: string, paths: number[][]) => void;
+  setHighlightedPaths: (paths: number[][]) => void;
   setZoom: (zoom: number) => void;
   setPan: (pan: { x: number; y: number }) => void;
   resetView: () => void;
@@ -81,6 +86,7 @@ export const useEditorStore = create<EditorState>((set) => ({
   zoom: 1,
   pan: { x: 0, y: 0 },
   statusMessage: null,
+  highlightedPaths: [],
 
   openTab: (filePath, content, customName) =>
     set((state) => {
@@ -176,8 +182,25 @@ export const useEditorStore = create<EditorState>((set) => ({
 
   setSelectedPath: (id, path) =>
     set((state) => ({
-      tabs: state.tabs.map((t) => (t.id === id ? { ...t, selectedPath: path } : t)),
+      tabs: state.tabs.map((t) =>
+        t.id === id ? { ...t, selectedPath: path, selectedPaths: path ? [path] : [] } : t,
+      ),
     })),
+
+  setSelectedPaths: (id, paths) =>
+    set((state) => ({
+      tabs: state.tabs.map((t) =>
+        t.id === id
+          ? {
+              ...t,
+              selectedPaths: paths,
+              selectedPath: paths.length > 0 ? paths[paths.length - 1] : null,
+            }
+          : t,
+      ),
+    })),
+
+  setHighlightedPaths: (highlightedPaths) => set({ highlightedPaths }),
 
   setZoom: (zoom) => set({ zoom: Math.min(16, Math.max(0.1, zoom)) }),
   setPan: (pan) => set({ pan }),

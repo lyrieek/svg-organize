@@ -1,6 +1,6 @@
 {
   "name": "svg-organize",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,6 @@
     "format": "oxfmt",
     "format:check": "oxfmt --check"
   },
-  "packageManager": "pnpm@12.29.0",
   "dependencies": {
     "@heroui/react": "^3.2.9",
     "@heroui/styles": "^3.2.9",
@@ -33,5 +32,6 @@
     "oxfmt": "^0.81.0",
     "typescript": "~6.0.3",
     "vite": "^8.4.6"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }

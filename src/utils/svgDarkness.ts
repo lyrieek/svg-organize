@@ -16,7 +16,10 @@ function ensureRenderableSvgDimensions(svgContent: string): string {
   let height = SAMPLE_SIZE;
   const vbMatch = openTag.match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
   if (vbMatch) {
-    const nums = vbMatch[1].trim().split(/[\s,]+/).map(Number);
+    const nums = vbMatch[1]
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
     if (nums.length === 4 && nums.every((n) => Number.isFinite(n)) && nums[2] > 0 && nums[3] > 0) {
       const aspect = nums[2] / nums[3];
       if (aspect >= 1) {
@@ -36,7 +39,11 @@ function ensureRenderableSvgDimensions(svgContent: string): string {
   if (!hasHeight) {
     patchedTag = patchedTag.replace(/<svg\b/i, `<svg height="${height}"`);
   }
-  return svgContent.slice(0, openTagMatch.index!) + patchedTag + svgContent.slice(openTagMatch.index! + openTag.length);
+  return (
+    svgContent.slice(0, openTagMatch.index!) +
+    patchedTag +
+    svgContent.slice(openTagMatch.index! + openTag.length)
+  );
 }
 
 /**

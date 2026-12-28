@@ -144,7 +144,15 @@ export function buildBrushRoundPlan(
 
   // Final round: extra-thick sweeps + full-coverage seal rect
   const sealAngle = -0.2 + baseRng() * 0.4;
-  appendSweep(3, sealAngle, Math.max(minDim * 0.42, maxDim * 0.28), Math.max(minDim * 0.58, maxDim * 0.4), 0.95, 1, 0.15);
+  appendSweep(
+    3,
+    sealAngle,
+    Math.max(minDim * 0.42, maxDim * 0.28),
+    Math.max(minDim * 0.58, maxDim * 0.4),
+    0.95,
+    1,
+    0.15,
+  );
   const pad = maxDim * 0.2;
   return {
     strokes,
@@ -171,8 +179,10 @@ export function appendBrushRoundToMask(
 ): void {
   const strokeCount = plan.strokes.length;
   const sweepBudget = Math.max(40, durationMs * (plan.sealRect ? 0.82 : 0.95));
-  const perStrokeDur = strokeCount > 0 ? Math.max(30, sweepBudget / Math.max(1, strokeCount * 0.65)) : sweepBudget;
-  const stepDelay = strokeCount > 1 ? Math.max(0, (sweepBudget - perStrokeDur) / (strokeCount - 1)) : 0;
+  const perStrokeDur =
+    strokeCount > 0 ? Math.max(30, sweepBudget / Math.max(1, strokeCount * 0.65)) : sweepBudget;
+  const stepDelay =
+    strokeCount > 1 ? Math.max(0, (sweepBudget - perStrokeDur) / (strokeCount - 1)) : 0;
 
   plan.strokes.forEach((cmd, idx) => {
     const path = document.createElementNS(SVG_NS, "path");
@@ -195,15 +205,12 @@ export function appendBrushRoundToMask(
       if (len > 0) {
         path.style.strokeDasharray = `${len}`;
         path.style.strokeDashoffset = `${len}`;
-        const anim = path.animate(
-          [{ strokeDashoffset: len }, { strokeDashoffset: 0 }],
-          {
-            duration: perStrokeDur,
-            delay: idx * stepDelay,
-            easing: "ease-out",
-            fill: "forwards",
-          },
-        );
+        const anim = path.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], {
+          duration: perStrokeDur,
+          delay: idx * stepDelay,
+          easing: "ease-out",
+          fill: "forwards",
+        });
         animationsOut.push(anim);
       }
     }
@@ -220,7 +227,10 @@ export function appendBrushRoundToMask(
 
     if (animate) {
       circle.style.opacity = "0";
-      const delay = Math.min(sweepBudget * 0.85, (idx / Math.max(1, plan.circles.length)) * sweepBudget * 0.75);
+      const delay = Math.min(
+        sweepBudget * 0.85,
+        (idx / Math.max(1, plan.circles.length)) * sweepBudget * 0.75,
+      );
       const anim = circle.animate([{ opacity: 0 }, { opacity: 1 }], {
         duration: Math.max(30, durationMs * 0.18),
         delay,

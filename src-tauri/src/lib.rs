@@ -4,8 +4,8 @@ pub mod optimize;
 pub mod path_split;
 
 use export::{
-    read_svg_or_svgz, render_svg_to_file, write_svg_or_svgz, ExportFormat, ExportOptions,
-    ExportResult,
+    read_svg_or_svgz, render_svg_to_file, render_svg_to_png_bytes, write_svg_or_svgz, ExportFormat,
+    ExportOptions, ExportResult,
 };
 use std::path::Path;
 use std::str::FromStr;
@@ -100,10 +100,87 @@ async fn split_svg_path_data(d: String, count: u8) -> Result<Option<Vec<String>>
 }
 
 #[tauri::command]
-async fn optimize_svg(svg_content: String) -> Result<optimize::OptimizeResult, String> {
-    tauri::async_runtime::spawn_blocking(move || optimize::optimize_svg(&svg_content))
+async fn optimize_svg(
+    svg_content: String,
+    options: Option<optimize::OptimizeOptions>,
+) -> Result<optimize::OptimizeResult, String> {
+    let opts = options.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        optimize::optimize_svg_with_options(&svg_content, &opts)
+    })
+    .await
+    .map_err(|e| format!("Optimize task panicked: {e}"))?
+}
+
+#[tauri::command]
+fn get_file_mtime(path: String) -> Result<u64, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("Failed to stat '{path}': {e}"))?;
+    let modified = meta
+        .modified()
+        .map_err(|e| format!("Failed to read mtime for '{path}': {e}"))?;
+    let millis = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(millis)
+}
+
+#[tauri::command]
+fn write_binary_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    let p = Path::new(&path);
+    if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory: {e}"))?;
+    }
+    std::fs::write(p, &bytes).map_err(|e| format!("Failed to write '{path}': {e}"))
+}
+
+#[tauri::command]
+async fn render_svg_png_bytes(svg_content: String, scale: f32) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || render_svg_to_png_bytes(&svg_content, scale))
         .await
-        .map_err(|e| format!("Optimize task panicked: {e}"))?
+        .map_err(|e| format!("Render PNG task panicked: {e}"))?
+}
+
+#[tauri::command]
+fn is_directory(path: String) -> bool {
+    Path::new(&path).is_dir()
+}
+
+fn collect_svgs_in_dir(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read directory '{}': {e}", dir.display()))?;
+    let mut files: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let is_svg = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"));
+        if is_svg {
+            let resolved = std::fs::canonicalize(&p).unwrap_or(p);
+            files.push(resolved.to_string_lossy().into_owned());
+        }
+    }
+    files.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    Ok(files)
+}
+
+#[tauri::command]
+fn list_dir_svgs(dir_path: String) -> Result<Vec<String>, String> {
+    collect_svgs_in_dir(Path::new(&dir_path))
+}
+
+#[tauri::command]
+fn list_sibling_svgs(path: String) -> Result<Vec<String>, String> {
+    let p = Path::new(&path);
+    let parent = p
+        .parent()
+        .ok_or_else(|| format!("Cannot resolve parent directory of '{path}'"))?;
+    collect_svgs_in_dir(parent)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -127,9 +204,15 @@ pub fn run() {
             get_initial_files,
             read_svg_file,
             write_svg_file,
+            write_binary_file,
+            get_file_mtime,
             export_svg,
             split_svg_path_data,
-            optimize_svg
+            optimize_svg,
+            render_svg_png_bytes,
+            is_directory,
+            list_dir_svgs,
+            list_sibling_svgs
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

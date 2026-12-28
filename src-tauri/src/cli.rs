@@ -28,6 +28,7 @@ enum CliFormat {
     Jpeg,
     Jpg,
     Webp,
+    Ico,
 }
 
 impl From<CliFormat> for ExportFormat {
@@ -36,6 +37,7 @@ impl From<CliFormat> for ExportFormat {
             CliFormat::Png => Self::Png,
             CliFormat::Jpeg | CliFormat::Jpg => Self::Jpeg,
             CliFormat::Webp => Self::Webp,
+            CliFormat::Ico => Self::Ico,
         }
     }
 }

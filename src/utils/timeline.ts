@@ -1,6 +1,13 @@
-import { SvgNodeInfo } from "./svgDom";
+import { findNodeInTree, SvgNodeInfo } from "./svgDom";
 
 export type TimelineColorMode = "sync" | "group" | "post";
+export type TimelineOrderMode =
+  | "dom"
+  | "area-desc"
+  | "top-down"
+  | "left-right"
+  | "strokes-first"
+  | "by-color";
 
 export interface TimelineStep {
   path: number[];
@@ -38,6 +45,7 @@ export function collectPlayableGroups(root: SvgNodeInfo | null): number[][][] {
 
   function collectLeaves(node: SvgNodeInfo, target: number[][]) {
     if (!node.visible) return;
+    if (node.attributes["data-timeline"] === "static") return;
     if (node.children.length === 0) {
       if (!CONTAINER_TAGS.has(node.tag)) {
         target.push(node.path);
@@ -51,6 +59,7 @@ export function collectPlayableGroups(root: SvgNodeInfo | null): number[][][] {
 
   for (const child of root.children) {
     if (!child.visible) continue;
+    if (child.attributes["data-timeline"] === "static") continue;
     if (CONTAINER_TAGS.has(child.tag)) {
       const groupLeaves: number[][] = [];
       collectLeaves(child, groupLeaves);
@@ -70,6 +79,205 @@ export function collectPlayableGroups(root: SvgNodeInfo | null): number[][][] {
   }
 
   return groups;
+}
+
+export function collectNoDraftKeys(root: SvgNodeInfo | null): Set<string> {
+  const keys = new Set<string>();
+  if (!root) return keys;
+  function walk(node: SvgNodeInfo, inheritedNoDraft: boolean) {
+    const noDraft = inheritedNoDraft || node.attributes["data-timeline"] === "no-draft";
+    if (node.children.length === 0) {
+      if (noDraft && !CONTAINER_TAGS.has(node.tag)) {
+        keys.add(pathKey(node.path));
+      }
+      return;
+    }
+    for (const child of node.children) {
+      walk(child, noDraft);
+    }
+  }
+  walk(root, false);
+  return keys;
+}
+
+export interface NodeBoxInfo {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function reorderPlayableGroups(
+  groups: number[][][],
+  root: SvgNodeInfo | null,
+  orderMode: TimelineOrderMode,
+  nodeBoxes?: Map<string, NodeBoxInfo>,
+): number[][][] {
+  if (orderMode === "dom" || !root) return groups;
+
+  const flat = groups.flat();
+  const getBox = (p: number[]): NodeBoxInfo => {
+    const hit = nodeBoxes?.get(pathKey(p));
+    if (hit) return hit;
+    const node = findNodeInTree(root, p);
+    const num = (k: string) => Number.parseFloat(node?.attributes[k] ?? "0") || 0;
+    const x = num("x") || num("cx") || num("x1");
+    const y = num("y") || num("cy") || num("y1");
+    const w = Math.abs(num("width") || num("r") * 2 || num("rx") * 2 || 10);
+    const h = Math.abs(num("height") || num("r") * 2 || num("ry") * 2 || 10);
+    return { x, y, width: w, height: h };
+  };
+
+  const sorted = [...flat].sort((a, b) => {
+    const boxA = getBox(a);
+    const boxB = getBox(b);
+    switch (orderMode) {
+      case "area-desc":
+        return boxB.width * boxB.height - boxA.width * boxA.height;
+      case "top-down":
+        return boxA.y - boxB.y || boxA.x - boxB.x;
+      case "left-right":
+        return boxA.x - boxB.x || boxA.y - boxB.y;
+      case "strokes-first": {
+        const na = findNodeInTree(root, a);
+        const nb = findNodeInTree(root, b);
+        const isStrokeOnly = (n: SvgNodeInfo | null) => {
+          const fill = (n?.attributes.fill ?? "").trim().toLowerCase();
+          const stroke = (n?.attributes.stroke ?? "").trim().toLowerCase();
+          return Boolean(stroke && stroke !== "none" && (fill === "none" || fill === ""));
+        };
+        const sa = isStrokeOnly(na) ? 0 : 1;
+        const sb = isStrokeOnly(nb) ? 0 : 1;
+        return sa - sb;
+      }
+      case "by-color": {
+        const na = findNodeInTree(root, a);
+        const nb = findNodeInTree(root, b);
+        const ca = (na?.attributes.fill || na?.attributes.stroke || "").toLowerCase();
+        const cb = (nb?.attributes.fill || nb?.attributes.stroke || "").toLowerCase();
+        return ca.localeCompare(cb);
+      }
+      default:
+        return 0;
+    }
+  });
+
+  return sorted.length > 0 ? [sorted] : [];
+}
+
+/** Reorder sibling/leaf nodes in the SVG DOM to match `orderedPaths` within their respective parents. */
+export function applyOrderToSvgDom(svgContent: string, orderedPaths: number[][]): string | null {
+  if (orderedPaths.length < 2) return null;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgContent, "image/svg+xml");
+  if (doc.querySelector("parsererror")) return null;
+  const svg = doc.documentElement;
+  if (!svg || svg.tagName.toLowerCase() !== "svg") return null;
+
+  const findEl = (path: number[]): Element | null => {
+    let cur: Element = svg;
+    for (const idx of path) {
+      const next = cur.children[idx];
+      if (!next) return null;
+      cur = next;
+    }
+    return cur;
+  };
+
+  const els = orderedPaths.map(findEl).filter((el): el is Element => el !== null);
+  if (els.length < 2) return null;
+
+  // Group by parent and re-append in the desired order
+  const byParent = new Map<Element, Element[]>();
+  for (const el of els) {
+    if (!el.parentElement) continue;
+    const list = byParent.get(el.parentElement) ?? [];
+    list.push(el);
+    byParent.set(el.parentElement, list);
+  }
+  for (const [parent, children] of byParent) {
+    for (const child of children) {
+      parent.appendChild(child);
+    }
+  }
+  return new XMLSerializer().serializeToString(doc);
+}
+
+const GEOMETRY_TAGS = new Set(["path", "line", "polyline", "polygon", "rect", "circle", "ellipse"]);
+
+/** Build a standalone animated SVG with embedded CSS keyframes reproducing the timeline playback. */
+export function exportAnimatedSvg(
+  svgContent: string,
+  steps: TimelineStep[],
+  baseStepMs: number,
+  lengthWeighted: boolean,
+  weights: Map<string, number>,
+  strokeAnim: boolean,
+): string | null {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgContent, "image/svg+xml");
+  if (doc.querySelector("parsererror")) return null;
+  const svg = doc.documentElement;
+  if (!svg || svg.tagName.toLowerCase() !== "svg") return null;
+
+  const findEl = (path: number[]): Element | null => {
+    let cur: Element = svg;
+    for (const idx of path) {
+      const next = cur.children[idx];
+      if (!next) return null;
+      cur = next;
+    }
+    return cur;
+  };
+
+  const drawSchedule = new Map<string, { el: Element; delayMs: number; durMs: number }>();
+  let elapsedMs = 0;
+
+  for (const step of steps) {
+    const dur = getTimelineStepDurationMs(step, baseStepMs, lengthWeighted, weights);
+    if (step.phase === "draw") {
+      const key = pathKey(step.path);
+      const el = findEl(step.path);
+      if (el && !drawSchedule.has(key)) {
+        drawSchedule.set(key, { el, delayMs: elapsedMs, durMs: dur });
+      }
+    }
+    elapsedMs += dur;
+  }
+
+  const rules: string[] = [
+    "@keyframes svg-org-fade { from { opacity: 0; } to { opacity: 1; } }",
+    "@keyframes svg-org-stroke { from { stroke-dashoffset: 1000; opacity: 1; } to { stroke-dashoffset: 0; opacity: 1; } }",
+  ];
+
+  let idx = 0;
+  for (const { el, delayMs, durMs } of drawSchedule.values()) {
+    const cls = `svg-org-s${idx++}`;
+    const existingClass = el.getAttribute("class")?.trim();
+    el.setAttribute("class", existingClass ? `${existingClass} ${cls}` : cls);
+
+    const tag = el.tagName.toLowerCase();
+    const hasStroke = Boolean(
+      el.getAttribute("stroke") && el.getAttribute("stroke")?.toLowerCase() !== "none",
+    );
+
+    if (strokeAnim && GEOMETRY_TAGS.has(tag) && hasStroke) {
+      el.setAttribute("pathLength", "1000");
+      rules.push(
+        `.${cls} { opacity: 0; stroke-dasharray: 1000; stroke-dashoffset: 1000; animation: svg-org-stroke ${durMs}ms ease-out ${delayMs}ms forwards; }`,
+      );
+    } else {
+      rules.push(
+        `.${cls} { opacity: 0; animation: svg-org-fade ${durMs}ms ease-out ${delayMs}ms forwards; }`,
+      );
+    }
+  }
+
+  const styleEl = doc.createElementNS("http://www.w3.org/2000/svg", "style");
+  styleEl.textContent = `\n${rules.join("\n")}\n`;
+  svg.insertBefore(styleEl, svg.firstChild);
+
+  return new XMLSerializer().serializeToString(doc);
 }
 
 export function buildTimelineSteps(

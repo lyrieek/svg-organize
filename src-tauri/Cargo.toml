@@ -3,7 +3,7 @@ members = [".", "svg-thumbnail-provider"]
 
 [package]
 name = "svg-organize"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast, lightweight SVG editor, organizer, and CLI exporter"
 authors = ["lyrie"]
 edition = "2024"
