@@ -1,11 +1,14 @@
-use oxvg_ast::{parse::roxmltree::parse, serialize::Node as _, visitor::Info};
-use oxvg_optimiser::Jobs;
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
+use svgm_core::{config, parser, serializer, Config, Preset};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OptimizeOptions {
     pub preserve_ids: bool,
+    /// Kept for frontend IPC compatibility; `svgm-core` always preserves `viewBox`.
+    #[allow(dead_code)]
     pub preserve_view_box: bool,
     pub safe_mode: bool,
     pub multipass: bool,
@@ -30,62 +33,53 @@ pub struct OptimizeResult {
     pub optimized_bytes: usize,
 }
 
-fn build_jobs(options: &OptimizeOptions) -> Jobs {
-    let mut jobs = Jobs::default();
+fn build_config(options: &OptimizeOptions) -> Config {
+    let mut pass_overrides = HashMap::new();
     if options.preserve_ids {
-        jobs.cleanup_ids = None;
+        pass_overrides.insert("cleanupIds".to_string(), false);
     }
-    if options.preserve_view_box {
-        jobs.remove_view_box = None;
+
+    Config {
+        preset: if options.safe_mode {
+            Preset::Safe
+        } else {
+            Preset::Default
+        },
+        precision: None,
+        pass_overrides,
     }
-    if options.safe_mode {
-        jobs.cleanup_ids = None;
-        jobs.remove_view_box = None;
-        jobs.collapse_groups = None;
-        jobs.merge_paths = None;
-        jobs.convert_shape_to_path = None;
-    }
-    jobs
 }
 
-fn run_single_pass(svg_content: &str, options: &OptimizeOptions) -> Result<String, String> {
-    parse(svg_content, |dom, allocator| {
-        let jobs = build_jobs(options);
-        jobs.run(dom, &Info::new(allocator))
-            .map_err(|e| format!("SVG optimization failed: {e}"))?;
-        dom.serialize()
-            .map_err(|e| format!("SVG serialization failed: {e}"))
-    })
-    .map_err(|e| format!("Failed to parse SVG: {e}"))?
-}
-
-/// Optimize an SVG string using OXVG with optional presets and multipass convergence.
+/// Optimize an SVG string using svgm-core with optional presets and multipass convergence.
 pub fn optimize_svg_with_options(
     svg_content: &str,
     options: &OptimizeOptions,
 ) -> Result<OptimizeResult, String> {
     let original_bytes = svg_content.len();
-    let mut current = run_single_pass(svg_content, options)?;
+    let cfg = build_config(options);
 
-    if options.multipass {
-        for _ in 0..4 {
-            let next = run_single_pass(&current, options)?;
-            if next.len() >= current.len() {
-                break;
-            }
-            current = next;
+    let data = if options.multipass {
+        svgm_core::optimize_with_config(svg_content, &cfg)
+            .map_err(|e| format!("Failed to parse SVG: {e}"))?
+            .data
+    } else {
+        let mut doc = parser::parse(svg_content).map_err(|e| format!("Failed to parse SVG: {e}"))?;
+        let passes = config::passes_for_config(&cfg);
+        for pass in &passes {
+            pass.run(&mut doc);
         }
-    }
+        serializer::serialize(&doc)
+    };
 
-    let optimized_bytes = current.len();
+    let optimized_bytes = data.len();
     Ok(OptimizeResult {
-        data: current,
+        data,
         original_bytes,
         optimized_bytes,
     })
 }
 
-/// Optimize an SVG string using OXVG with default options.
+/// Optimize an SVG string using svgm-core with default options.
 pub fn optimize_svg(svg_content: &str) -> Result<OptimizeResult, String> {
     optimize_svg_with_options(svg_content, &OptimizeOptions::default())
 }
@@ -129,5 +123,13 @@ mod tests {
     fn returns_error_on_invalid_xml() {
         let err = optimize_svg("<svg><unclosed>").expect_err("invalid XML should fail");
         assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn handles_style_block_safely() {
+        let input = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><style>.st0 { fill: #ff0000; }</style><rect class="st0" width="50" height="50"/></svg>"##;
+        let res = optimize_svg(input).expect("style SVG optimization should succeed");
+        assert!(res.optimized_bytes < res.original_bytes);
+        assert!(res.data.contains("#f00") || res.data.contains("#ff0000") || res.data.contains("red"));
     }
 }
