@@ -3,6 +3,7 @@ logs
 *.log
 pnpm-debug.log*
 PLAN.md
+DEV.md
 
 node_modules
 dist
