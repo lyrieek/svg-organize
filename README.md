@@ -1,35 +1,58 @@
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="84" height="84" alt="SVG Organize logo" />
+
 # SVG Organize
 
-**English** | [简体中文](README_zh.md)
+**A fast, lightweight desktop SVG / SVGZ viewer, organizer, lossless editor, timeline animator, and CLI exporter.**
 
-A fast, lightweight desktop SVG / SVGZ viewer, organizer, editor, and CLI raster exporter built with **Tauri 2.0**, **Rust**, **React 19**, **HeroUI v3**, and **Tailwind CSS v4**.
+Built with **Tauri 2.0**, **Rust**, **React 19**, **HeroUI v3**, and **Tailwind CSS v4**.
 
-![SVG Organize Preview](docs/preview.png)
+[![Release](https://img.shields.io/github/v/release/lyrieek/svg-organize?style=flat-square&color=3b82f6)](https://github.com/lyrieek/svg-organize/releases)
+[![Stars](https://img.shields.io/github/stars/lyrieek/svg-organize?style=flat-square&color=f59e0b)](https://github.com/lyrieek/svg-organize/stargazers)
+[![License](https://img.shields.io/github/license/lyrieek/svg-organize?style=flat-square&color=8b5cf6)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](#building-the-release-exe--installer)
+[![Tauri](https://img.shields.io/badge/Tauri-2.0-24C8DB?style=flat-square&logo=tauri&logoColor=white)](#tech-stack)
+[![Rust](https://img.shields.io/badge/Rust-1.85%2B-000000?style=flat-square&logo=rust&logoColor=white)](#tech-stack)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](#tech-stack)
+
+**English** · [简体中文](README_zh.md)
+
+[Features](#features) · [Quick Start](#development) · [CLI Usage](#cli-usage) · [Shortcuts](#keyboard-shortcuts-gui) · [Roadmap](PLAN.md) · [Changelog](CHANGELOG.md)
+
+<br />
+
+<img src="docs/preview.png" alt="SVG Organize Preview" width="100%" />
+
+</div>
 
 ---
 
 ## Features
 
-- **Native Windows "Open With" & Explorer Thumbnails**: Built-in `.svg` / `.svgz` file associations, `tauri-plugin-single-instance`, and a native Rust COM Windows Explorer Thumbnail Provider (`svg-thumbnail-provider`) for crisp `.svg`/`.svgz` thumbnails directly in File Explorer.
-- **Tiny Binary & Fast Cold Start**: Uses system WebView2 (no bundled Chromium), with Rust `resvg` + `tiny-skia` + `image`, `oxvg` for native SVG optimization, `flate2` for `.svgz` gzip handling, and Release LTO/size optimizations.
-- **Powerful SVG Organizer & Layer Tree**: Search/filter layers, multi-select (`Ctrl`/`Shift`), drag-and-drop reordering across groups, Group (`Ctrl+G`) / Ungroup (`Ctrl+Shift+G`), batch hide/recolor/delete, split long paths (Rust backend), global **Color Palette** with batch recolor (`currentColor`), and an **Organize Toolbox** (Fit `viewBox`, remove empty groups / hidden elements, flatten nested groups, deduplicate IDs, bake `translate` transforms).
-- **Viewer, Folder Gallery & Clipboard Workflows**: Browse sibling SVGs in the same directory with `←`/`→`, drop/open a folder for **Gallery Mode** (batch optimize, batch PNG export, SVG Sprite packager), `Ctrl+V` paste SVG markup into a new tab, and one-click copy as SVG, transparent PNG bitmap, React JSX, Vue SFC, or CSS Data URI.
-- **Timeline Director & Animation Export**: Step-by-step drawing/coloring playback with stroke animation, sketch retry drafts, brush-mask coloring, custom node roles (`static` / `no-draft`), smart draw-order sorting (area, top-down, strokes-first, color), and export to standalone **Animated SVG** or **WebM video**.
-- **Lossless Editing, Inspector & Configurable OXVG**: Cursor-anchored zoom, wireframe mode, canvas background toggle, element duplicate/flip/nudge, custom Key-Value attributes, `<defs>` gradient stop editor, XML source prettifier with line numbers, unsaved close protection, external file change reload, and configurable Rust **OXVG** optimization presets.
-- **High-Speed Raster & Icon Export (GUI + CLI)**: Export to **PNG**, **JPEG**, **WebP**, multi-size **ICO** (`16/32/48/256 px`), and `@1x/@2x/@3x` sets, plus headless CLI `export`, `optimize`, and `info` subcommands.
-- **Bilingual UI & Themes**: Instant switching between English and Simplified Chinese (`EN / 中文`) as well as Dark and Light themes.
+| Pillar                                    | What It Does                                                                                                                                                                                                                                                                                                               |
+| :---------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Native Windows Viewer & Thumbnails**    | Built-in `.svg` / `.svgz` file associations, single-instance opening, sibling directory browsing (`←` / `→`), and a native Rust COM **Windows Explorer Thumbnail Provider** (`svg-thumbnail-provider`) for crisp thumbnails directly in File Explorer.                                                                     |
+| **Lossless SVG Organizer & Layer Tree**   | Search/filter layers, multi-select (`Ctrl` / `Shift`), drag-and-drop across groups, Group / Ungroup, Rust path splitting, global **Color Palette** (highlight + batch recolor / `currentColor`), and an **Organize Toolbox** (Fit `viewBox`, clean empty/hidden nodes, flatten groups, deduplicate IDs, bake `translate`). |
+| **Folder Gallery & Dev Workflows**        | Drop or open a folder for **Gallery Mode** (batch `svgm-core` optimization, batch PNG export, SVG Sprite `<symbol>` packaging), global `Ctrl+V` paste SVG into a new tab, and one-click copy as SVG, 2x transparent PNG, React JSX, Vue SFC, or CSS Data URI.                                                              |
+| **Timeline Director & Animation Export**  | Step-by-step drawing & coloring playback with stroke progression, sketch retry drafts, brush-mask coloring, custom node roles (`static` / `no-draft`), smart draw-order sorting, and export to standalone **Animated SVG** or **WebM video**.                                                                              |
+| **High-Speed Rust Export (GUI + CLI)**    | Native `resvg` + `tiny-skia` + `image` export to **PNG**, **JPEG**, **WebP**, multi-size **ICO** (`16/32/48/256 px`), and `@1x/@2x/@3x` sets — plus headless CLI `export`, `optimize`, and `info` subcommands without launching a window.                                                                                  |
+| **Inspector, Source View & Optimization** | Shadow DOM rendering, cursor-anchored zoom, wireframe & background switcher, element duplicate/flip/nudge, `<defs>` gradient stop & custom attribute editors, prettified XML view with line numbers, external file reload, and configurable Rust `svgm-core` optimization.                                                 |
+
+> [!TIP]
+> Curious about what is coming next (Visual Pixel Diff, SVG Linter & Auto-Fix, Batch Normalize, `vtracer` Image-to-SVG, and MCP integration)? Check out the full [Roadmap (PLAN.md)](PLAN.md).
 
 ---
 
 ## Tech Stack
 
-| Layer                   | Technology                                                                                             |
-| :---------------------- | :----------------------------------------------------------------------------------------------------- |
-| **Desktop Shell & CLI** | Tauri 2.0 (Rust) + `clap` + `flate2` + `oxvg` + `tauri-plugin-single-instance` + `tauri-plugin-dialog` |
-| **SVG Rasterization**   | `resvg` (`usvg` + `tiny-skia`) + `image` (`png`, `jpeg`, `webp`) + native `.ico` writer                |
-| **Frontend**            | React 19 + TypeScript + Vite                                                                           |
-| **UI & Styling**        | HeroUI v3 (`@heroui/react`, `@heroui/styles`) + Tailwind CSS v4 + `lucide-react`                       |
-| **State & SVG Tools**   | Zustand + Native SVG DOM                                                                               |
+| Layer                   | Technology                                                                                                  |
+| :---------------------- | :---------------------------------------------------------------------------------------------------------- |
+| **Desktop Shell & CLI** | Tauri 2.0 (Rust) + `clap` + `flate2` + `svgm-core` + `tauri-plugin-single-instance` + `tauri-plugin-dialog` |
+| **SVG Rasterization**   | `resvg` (`usvg` + `tiny-skia`) + `image` (`png`, `jpeg`, `webp`) + native multi-size `.ico` encoder         |
+| **Frontend**            | React 19 + TypeScript + Vite                                                                                |
+| **UI & Styling**        | HeroUI v3 (`@heroui/react`, `@heroui/styles`) + Tailwind CSS v4 + `lucide-react`                            |
+| **State & SVG Tools**   | Zustand + Native SVG DOM + Shadow DOM                                                                       |
 
 ---
 
@@ -79,9 +102,8 @@ Output locations:
   - `src-tauri/target/release/bundle/nsis/`
   - `src-tauri/target/release/bundle/msi/`
 
-### Portable `.exe` Windows File Association (Optional)
-
-If you use the standalone `svg-organize.exe` without running an installer, copy `scripts/svg-assoc.cmd` and `scripts/svg-assoc.ps1` into the same directory as `svg-organize.exe` and double-click `svg-assoc.cmd`. It detects your system language (Chinese/English) and lets you register, clear, or switch `.svg` back to Chrome/Edge (current user `HKCU`, no UAC required).
+> [!NOTE]
+> **Portable `.exe` Windows File Association**: If you use the standalone `svg-organize.exe` without running an installer, copy `scripts/svg-assoc.cmd` and `scripts/svg-assoc.ps1` into the same directory as `svg-organize.exe` and double-click `svg-assoc.cmd`. It detects your system language (Chinese/English) and lets you register, clear, or switch `.svg` back to Chrome/Edge under current user (`HKCU`, no UAC required).
 
 ---
 
@@ -115,22 +137,17 @@ svg-organize.exe export icon.svg -o icon.ico --format ico
 svg-organize.exe export ./icons/*.svg -o ./dist-png --format png --scale 2
 ```
 
-### Optimize SVG / SVGZ (OXVG)
+### Optimize SVG / SVGZ (`svgm-core`)
 
 ```bash
 # Optimize in-place or to an output directory
 svg-organize.exe optimize ./icons/*.svg -o ./dist-svg
 ```
 
-### Inspect SVG Metadata
+### Inspect SVG Metadata & Help
 
 ```bash
 svg-organize.exe info icon.svg
-```
-
-### Help & Version
-
-```bash
 svg-organize.exe --help
 svg-organize.exe export --help
 svg-organize.exe --version
@@ -140,31 +157,33 @@ svg-organize.exe --version
 
 ## Keyboard Shortcuts (GUI)
 
-| Shortcut                        | Action                                  |
-| :------------------------------ | :-------------------------------------- |
-| `Ctrl + O`                      | Open SVG / SVGZ file(s)                 |
-| `Ctrl + S`                      | Save                                    |
-| `Ctrl + Shift + S`              | Save As                                 |
-| `Ctrl + E`                      | Export PNG / JPEG / WebP / ICO          |
-| `Ctrl + Z`                      | Undo                                    |
-| `Ctrl + Y` / `Ctrl + Shift + Z` | Redo                                    |
-| `Ctrl + G` / `Ctrl + Shift + G` | Group / Ungroup selected layers         |
-| `Ctrl + D`                      | Duplicate selected element              |
-| `Ctrl + V`                      | Paste SVG markup into new tab           |
-| `Ctrl + 0` / `Ctrl + 1`         | Fit canvas to viewport / Reset 100%     |
-| `F2` / `Delete`                 | Rename layer ID / Delete selected       |
-| `Arrow Keys` (+ `Shift`)        | Nudge element (1px / 10px) or prev/next |
-| `Mouse Wheel`                   | Cursor-anchored zoom                    |
-| `Space + Drag` / `Middle Drag`  | Pan canvas                              |
-| `Alt + Drag`                    | Move selected element                   |
+| Shortcut                                     | Action                                  |
+| :------------------------------------------- | :-------------------------------------- |
+| `Ctrl + O`                                   | Open SVG / SVGZ file(s)                 |
+| `Ctrl + S` / `Ctrl + Shift + S`              | Save / Save As                          |
+| `Ctrl + E`                                   | Export PNG / JPEG / WebP / ICO          |
+| `Ctrl + Z` / `Ctrl + Y` (`Ctrl + Shift + Z`) | Undo / Redo                             |
+| `Ctrl + G` / `Ctrl + Shift + G`              | Group / Ungroup selected layers         |
+| `Ctrl + D`                                   | Duplicate selected element              |
+| `Ctrl + V`                                   | Paste SVG markup into new tab           |
+| `Ctrl + 0` / `Ctrl + 1`                      | Fit canvas to viewport / Reset 100%     |
+| `F2` / `Delete`                              | Rename layer ID / Delete selected       |
+| `Arrow Keys` (+ `Shift`)                     | Nudge element (1px / 10px) or prev/next |
+| `Mouse Wheel`                                | Cursor-anchored zoom                    |
+| `Space + Drag` / `Middle Drag`               | Pan canvas                              |
+| `Alt + Drag`                                 | Move selected element                   |
 
 ---
 
 ## Project Structure
 
+<details>
+<summary>Click to expand repository layout</summary>
+
 ```text
 svg-organize/
 ├── CHANGELOG.md                # Release history
+├── PLAN.md                     # Future roadmap & architecture plan
 ├── docs/
 │   └── preview.png             # README preview screenshot
 ├── public/
@@ -199,7 +218,7 @@ svg-organize/
     │   ├── export.rs           # resvg + image rasterizer (PNG/JPEG/WebP/ICO) & SVGZ
     │   ├── lib.rs              # Tauri commands, file mtime & single-instance handler
     │   ├── main.rs             # Dual GUI/CLI entrypoint
-    │   ├── optimize.rs         # Rust OXVG optimizer with configurable presets
+    │   ├── optimize.rs         # Rust svgm-core optimizer with configurable presets
     │   └── path_split.rs       # Rust SVG path splitting engine
     ├── svg-thumbnail-provider/ # Windows Explorer COM IThumbnailProvider DLL
     ├── capabilities/
@@ -208,8 +227,10 @@ svg-organize/
     └── tauri.conf.json         # Window config & Windows .svg/.svgz fileAssociations
 ```
 
+</details>
+
 ---
 
 ## License
 
-[AGPL-3.0](LICENSE)
+Released under the [AGPL-3.0](LICENSE) License.
