@@ -1074,7 +1074,7 @@ export function prettifySvgXml(svgContent: string): string | null {
       indent = Math.max(0, indent - 1);
     }
     formatted.push(`${"  ".repeat(indent)}${line}`);
-    if (/^<[^/!?][^>]*[^/]>$/.test(line) && !/<\/[^>]+>$/.test(line)) {
+    if (/^<[^/!?](?:[^>]*[^/])?>$/.test(line) && !/<\/[^>]+>$/.test(line)) {
       indent++;
     }
   }

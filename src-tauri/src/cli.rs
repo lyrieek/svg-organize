@@ -317,3 +317,94 @@ pub fn try_run_cli() -> Option<i32> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_cli_invocation_vs_gui_files() {
+        assert!(should_run_cli(&["svg-organize".into(), "export".into(), "a.svg".into()]));
+        assert!(should_run_cli(&["svg-organize".into(), "info".into(), "a.svg".into()]));
+        assert!(should_run_cli(&["svg-organize".into(), "optimize".into(), "a.svg".into()]));
+        assert!(should_run_cli(&["svg-organize".into(), "--help".into()]));
+        assert!(should_run_cli(&["svg-organize".into(), "-V".into()]));
+
+        assert!(!should_run_cli(&["svg-organize".into()]));
+        assert!(!should_run_cli(&["svg-organize".into(), "icon.svg".into()]));
+    }
+
+    #[test]
+    fn resolves_output_paths_for_single_and_batch_exports() {
+        let input = Path::new("/tmp/logo.svg");
+
+        // No explicit output -> replaces extension
+        assert_eq!(
+            resolve_output_path(input, None, false, ExportFormat::Png),
+            PathBuf::from("/tmp/logo.png")
+        );
+
+        // Single input with explicit file path
+        assert_eq!(
+            resolve_output_path(
+                input,
+                Some(Path::new("/out/custom.webp")),
+                false,
+                ExportFormat::Webp
+            ),
+            PathBuf::from("/out/custom.webp")
+        );
+
+        // Multiple inputs -> treats output as directory
+        assert_eq!(
+            resolve_output_path(input, Some(Path::new("/out")), true, ExportFormat::Jpeg),
+            PathBuf::from("/out/logo.jpg")
+        );
+
+        // Existing directory output for single input
+        let tmp_dir = std::env::temp_dir();
+        assert_eq!(
+            resolve_output_path(input, Some(&tmp_dir), false, ExportFormat::Ico),
+            tmp_dir.join("logo.ico")
+        );
+    }
+
+    #[test]
+    fn parses_cli_subcommands_with_clap() {
+        let cli = Cli::try_parse_from([
+            "svg-organize",
+            "export",
+            "a.svg",
+            "-f",
+            "webp",
+            "-s",
+            "2.5",
+            "--bg",
+            "#ffffff",
+        ])
+        .expect("export command should parse");
+        match cli.command {
+            Some(Commands::Export {
+                inputs,
+                format,
+                scale,
+                bg,
+                ..
+            }) => {
+                assert_eq!(inputs, vec![PathBuf::from("a.svg")]);
+                assert!(matches!(format, Some(CliFormat::Webp)));
+                assert!((scale - 2.5).abs() < f32::EPSILON);
+                assert_eq!(bg.as_deref(), Some("#ffffff"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let info = Cli::try_parse_from(["svg-organize", "info", "b.svgz"])
+            .expect("info command should parse");
+        assert!(matches!(info.command, Some(Commands::Info { .. })));
+
+        let opt = Cli::try_parse_from(["svg-organize", "optimize", "a.svg", "b.svg"])
+            .expect("optimize command should parse");
+        assert!(matches!(opt.command, Some(Commands::Optimize { .. })));
+    }
+}

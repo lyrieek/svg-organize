@@ -9,6 +9,9 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "build-win": "tauri build --no-bundle && cargo build --release -p svg-thumbnail-provider --manifest-path src-tauri/Cargo.toml && copy /Y scripts\\svg-assoc.cmd src-tauri\\target\\release\\ && copy /Y scripts\\svg-assoc.ps1 src-tauri\\target\\release\\",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "format": "oxfmt",
     "format:check": "oxfmt --check"
   },
@@ -28,10 +31,12 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "jsdom": "^31.3.0",
     "oxfmt": "^0.81.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@12.29.0"
 }

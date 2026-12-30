@@ -1,6 +1,6 @@
 export type Lang = "zh" | "en";
 
-const messages = {
+export const messages = {
   zh: {
     open: "打开",
     save: "保存",

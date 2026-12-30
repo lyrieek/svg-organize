@@ -467,4 +467,71 @@ mod tests {
         // ICO header: 00 00 01 00 04 00 (4 images: 16, 32, 48, 256)
         assert_eq!(&data[0..6], &[0, 0, 1, 0, 4, 0]);
     }
+
+    #[test]
+    fn roundtrips_plain_svg_and_gzipped_svgz() {
+        let dir = std::env::temp_dir();
+        let svg_path = dir.join("svg_organize_rt_test.svg");
+        let svgz_path = dir.join("svg_organize_rt_test.svgz");
+
+        write_svg_or_svgz(&svg_path, SAMPLE).expect("write svg");
+        assert_eq!(read_svg_or_svgz(&svg_path).expect("read svg"), SAMPLE);
+
+        write_svg_or_svgz(&svgz_path, SAMPLE).expect("write svgz");
+        let raw = std::fs::read(&svgz_path).expect("read raw svgz");
+        assert!(raw.starts_with(&[0x1f, 0x8b]), "svgz should be gzipped");
+        assert_eq!(read_svg_or_svgz(&svgz_path).expect("read svgz"), SAMPLE);
+
+        let _ = std::fs::remove_file(&svg_path);
+        let _ = std::fs::remove_file(&svgz_path);
+    }
+
+    #[test]
+    fn parses_hex_colors_and_unpremultiplies_rgba() {
+        let c3 = parse_hex_color("#f0a").expect("3-digit hex");
+        assert_eq!((c3.red(), c3.green(), c3.blue()), (1.0, 0.0, 170.0 / 255.0));
+
+        let c6 = parse_hex_color("3b82f6").expect("6-digit hex without #");
+        assert!((c6.alpha() - 1.0).abs() < 1e-6);
+
+        let c8 = parse_hex_color("#00000080").expect("8-digit hex");
+        assert!((c8.alpha() - 128.0 / 255.0).abs() < 1e-3);
+
+        assert!(parse_hex_color("#12345").is_err());
+
+        let mut rgba = vec![0, 0, 0, 0, 100, 50, 25, 255, 64, 32, 0, 128];
+        unpremultiply_rgba(&mut rgba);
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&rgba[4..8], &[100, 50, 25, 255]);
+        assert_eq!(rgba[8], 127);
+        assert_eq!(rgba[9], 63);
+    }
+
+    #[test]
+    fn inspects_svg_and_exports_png_jpeg_webp() {
+        let info = inspect_svg(SAMPLE).expect("inspect should succeed");
+        assert_eq!(info.width, 64.0);
+        assert_eq!(info.height, 64.0);
+        assert!(inspect_svg("not xml").is_err());
+
+        let dir = std::env::temp_dir();
+        for (ext, fmt, magic) in [
+            ("png", ExportFormat::Png, &[0x89, b'P', b'N', b'G'][..]),
+            ("jpg", ExportFormat::Jpeg, &[0xFF, 0xD8, 0xFF][..]),
+            ("webp", ExportFormat::Webp, b"RIFF"),
+        ] {
+            let out = dir.join(format!("svg_organize_fmt_test.{ext}"));
+            let opts = ExportOptions {
+                format: fmt,
+                width: Some(32),
+                ..Default::default()
+            };
+            let res = render_svg_to_file(SAMPLE, &out, &opts).expect("export should succeed");
+            assert_eq!(res.width, 32);
+            assert_eq!(res.height, 32);
+            let data = std::fs::read(&out).expect("read exported file");
+            let _ = std::fs::remove_file(&out);
+            assert!(data.starts_with(magic), "magic mismatch for {ext}");
+        }
+    }
 }

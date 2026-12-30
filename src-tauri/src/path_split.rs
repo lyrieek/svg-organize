@@ -924,4 +924,24 @@ mod tests {
         assert!(split_path_data("", 2).is_none());
         assert!(split_path_data("M0 0 L10 10", 4).is_none());
     }
+
+    #[test]
+    fn splits_open_quadratic_and_polyline_and_relative_commands() {
+        let quad = "M0 0 Q50 100 100 0";
+        let q_parts = split_path_data(quad, 2).expect("quadratic should split");
+        assert_eq!(q_parts.len(), 2);
+        assert!(q_parts[0].contains('Q'));
+        assert!(q_parts[1].contains('Q'));
+
+        let poly = "M0 0 l20 0 l20 0 l20 0";
+        let p_parts = split_path_data(poly, 3).expect("open polyline should split in 3");
+        assert_eq!(p_parts.len(), 3);
+        assert!(p_parts.iter().all(|p| p.starts_with('M')));
+
+        // Concave L-shape polygon using relative h/v commands
+        let l_shape = "m0 0 h100 v40 h-60 v60 h-40 z";
+        let l_parts = split_path_data(l_shape, 2).expect("concave L-shape should split");
+        assert_eq!(l_parts.len(), 2);
+        assert!(l_parts.iter().all(|p| p.ends_with('Z')));
+    }
 }

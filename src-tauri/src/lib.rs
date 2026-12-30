@@ -217,3 +217,62 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(prefix: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("{prefix}_{nanos}"));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn extracts_only_existing_svg_and_svgz_paths_from_args() {
+        let dir = make_temp_dir("svg_org_extract");
+        let svg_file = dir.join("a.svg");
+        let svgz_file = dir.join("b.SVGZ");
+        let png_file = dir.join("c.png");
+        std::fs::write(&svg_file, "<svg/>").unwrap();
+        std::fs::write(&svgz_file, "<svg/>").unwrap();
+        std::fs::write(&png_file, "png").unwrap();
+
+        let args = vec![
+            "svg-organize".to_string(),
+            "--flag".to_string(),
+            svg_file.to_string_lossy().into_owned(),
+            svgz_file.to_string_lossy().into_owned(),
+            png_file.to_string_lossy().into_owned(),
+            dir.join("missing.svg").to_string_lossy().into_owned(),
+        ];
+
+        let extracted = extract_svg_paths(args);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(extracted.len(), 2);
+        assert!(extracted[0].to_ascii_lowercase().ends_with("a.svg"));
+        assert!(extracted[1].to_ascii_lowercase().ends_with("b.svgz"));
+    }
+
+    #[test]
+    fn collects_and_sorts_svgs_in_directory() {
+        let dir = make_temp_dir("svg_org_collect");
+        std::fs::write(dir.join("z_icon.svg"), "<svg/>").unwrap();
+        std::fs::write(dir.join("a_icon.SVGZ"), "<svg/>").unwrap();
+        std::fs::write(dir.join("readme.txt"), "hello").unwrap();
+        std::fs::create_dir_all(dir.join("nested.svg")).unwrap();
+
+        let files = collect_svgs_in_dir(&dir).expect("should list svgs");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(files.len(), 2);
+        assert!(files[0].to_ascii_lowercase().ends_with("a_icon.svgz"));
+        assert!(files[1].to_ascii_lowercase().ends_with("z_icon.svg"));
+    }
+}
